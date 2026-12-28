@@ -291,7 +291,7 @@ export class View {
     hit.object.getColorAt(hit.instanceId,color)
     return '#'+color.getHexString()
   }
-  updateActor(p,delta,time,hidden,yaw){
+  updateActor(p,delta,time,hidden,yaw,cloud=false){
     let actor=this.actors.get(p.id)
     if(!actor){
       const shadow=blob()
@@ -307,7 +307,10 @@ export class View {
     }
     const {pos,model,shadow}=actor
     const dest=V(p.x,p.y,p.z)
-    pos.lerp(dest,dest.distanceTo(pos)>1.4?1:1-Math.exp(-delta*28))
+    const gap=dest.distanceTo(pos)
+    // Smooth network steps and larger corrections without slowing local turns.
+    const rate=cloud&&(yaw===undefined||gap>.32)?12:28
+    pos.lerp(dest,gap>(cloud?2.4:1.4)?1:1-Math.exp(-delta*rate))
     model.visible=shadow.visible=!hidden&&p.hp>0
     model.position.copy(pos)
     shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
@@ -346,11 +349,12 @@ export class View {
     if(!me||!this.scene)return
     const hunter=me.role==='hunter',blind=hunter&&state.phase==='hide'
     const first=hunter&&focusId===state.id
+    const cloud=window.DUO_PUBLIC&&state.code!=='000000'
     const camera=this.camera
     const standing=shapes[me.shape]?.h||1.68
     for(const p of state.players){
       const mine=p.id===me.id
-      const pos=this.updateActor(p,dt,t,blind||(p.role==="hunter"&&state.phase==="hide")||(mine&&first),mine&&p.id===state.id?yaw:undefined)
+      const pos=this.updateActor(p,dt,t,blind||(p.role==="hunter"&&state.phase==="hide")||(mine&&first),mine&&p.id===state.id?yaw:undefined,cloud)
       if(mine)this.focus.copy(pos)
     }
     for(const [id,actor] of this.actors){

@@ -2,12 +2,14 @@ import {Game} from './engine.mjs'
 import {maps} from './world.mjs'
 import {icon as I} from './icons.mjs'
 import {Match} from './match.mjs'
+import {CloudRoom} from './cloud.mjs'
 
 const $=id=>document.getElementById(id)
 const safe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const local=location.protocol==='file:'
 const origin=local?'http://localhost:3000':location.origin
-let room,solo,ws,connecting=false,modal='',network=origin
+const online=!!window.DUO_PUBLIC
+let room,solo,ws,cloud,connecting=false,modal='',network=origin
 let noticeTimer,audio,enabled=true,selectedMap='home'
 let nickname='玩家'+Math.floor(1000+Math.random()*9000)
 try{
@@ -63,6 +65,7 @@ function show(kind,title,html,cls=''){
 }
 function close(){
  if(modal==='end')return
+ if(cloud&&connecting&&modal==='join')disconnectCloud()
  modal=''
  $('dialog').hidden=true
  $('dialog').replaceChildren()
@@ -73,20 +76,30 @@ function editName(){
  $('userName').value=nickname;$('userName').select()
 }
 function join(code=''){
- show('join','加入房间','<p>与房主打开同一个游戏地址，输入房间号即可加入。</p><form id="joinForm"><label class="field" for="code">房间号</label><input id="code" class="textInput code" inputmode="numeric" autocomplete="off" required maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字">'+btn('connect','加入房间','gold','LogIn')+'</form>')
+ const message=online?(code?'房间号已填好，确认昵称后就能加入。':'输入好友分享的 6 位房间号。'):'与房主打开同一个游戏地址，输入房间号即可加入。'
+ const nameField=online?'<label class="field" for="guestName">你的昵称</label><input id="guestName" class="textInput" maxlength="12" autocomplete="nickname" required>':''
+ show('join','加入房间','<p>'+message+'</p><form id="joinForm">'+nameField+'<label class="field" for="code">房间号</label><input id="code" class="textInput code" inputmode="numeric" autocomplete="off" required maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字">'+btn('connect','加入房间','gold','LogIn')+'</form>')
+ if(online)$('guestName').value=nickname
  $('code').value=code
- $('code').focus()
+ if(!code)$('code').focus()
  $('code').oninput=e=>e.target.value=e.target.value.replace(/\D/g,'')
+}
+function saveName(value){
+ const next=value.trim().replace(/[<>]/g,'').trim()
+ if(!next){toast('请输入有效昵称');return false}
+ nickname=next
+ try{localStorage.setItem('nickname',nickname)}catch{}
+ $('nickname').textContent=nickname
+ return true
 }
 document.addEventListener('submit',e=>{
  e.preventDefault()
  if(e.target.id==='nameForm'){
-   const next=$('userName').value.trim().replace(/[<>]/g,'')
-   if(!next)return toast('请输入有效昵称')
-   nickname=next
-   try{localStorage.setItem('nickname',nickname)}catch{}
-   $('nickname').textContent=nickname;close()
- }else if(e.target.id==='joinForm') connect($('code').value)
+   if(saveName($('userName').value))close()
+ }else if(e.target.id==='joinForm'){
+   if(online&&!saveName($('guestName').value))return
+   connect($('code').value)
+ }
 })
 function rules(){
  const line=(icon,title,desc)=>'<div class="line"><div class="badge">'+I(icon)+'</div><div><h3>'+title+'</h3><p>'+desc+'</p></div></div>'
@@ -102,6 +115,7 @@ function pause(){
  soundUI()
 }
 function stop(){
+ if(cloud)disconnectCloud()
  if(ws){ws.onclose=ws.onmessage=ws.onopen=null;ws.close();ws=null}
  connecting=false;solo=null;room=null
  modal='';close();match.stop()
@@ -119,15 +133,51 @@ function send(msg){
    const err=solo.command('me',msg)
    if(err)toast(err)
    if(msg.type!=='input')receive(solo.snapshot('me'))
- }else if(ws?.readyState===1) ws.send(JSON.stringify(msg))
+ }else if(cloud)cloud.send(msg)
+ else if(ws?.readyState===1) ws.send(JSON.stringify(msg))
 }
+function loading(on){
+ connecting=on
+ for(const el of document.querySelectorAll('#home button,#joinForm input,#joinForm button'))el.disabled=on
+ const button=document.querySelector('#joinForm button')||document.querySelector('[data-action="create"]')
+ if(on){
+   button.dataset.idle=button.innerHTML
+   button.innerHTML=I('LoaderCircle','cloudSpin')+(modal==='join'?'正在加入':'正在创建')
+ }else if(button.dataset.idle){
+   button.innerHTML=button.dataset.idle
+   delete button.dataset.idle
+ }
+}
+function disconnectCloud(){
+ cloud.close()
+ cloud=null
+ if(connecting)loading(false)
+}
+if(online)window.addEventListener('pagehide',()=>{if(cloud)stop()})
 function connect(code){
  if(connecting)return
+ const entry=code?{type:'join',name:nickname,code}:{type:'create',name:nickname,map:selectedMap}
+ if(online){
+   loading(true)
+   cloud=new CloudRoom(state=>{
+     if(connecting){
+       loading(false)
+       try{history.replaceState(null,'','/?room='+state.code)}catch{}
+     }
+     receive(state)
+   },toast,message=>{
+     if(room)stop()
+     else disconnectCloud()
+     toast(message,3600)
+   })
+   cloud.open(entry)
+   return
+ }
  connecting=true
  const w=new WebSocket(origin.replace(/^http/,'ws')+'/ws')
  ws=w
  const timeout=setTimeout(()=>{if(connecting&&ws===w)w.close()},6000)
- w.onopen=()=>send(code?{type:'join',name:nickname,code}:{type:'create',name:nickname,map:selectedMap})
+ w.onopen=()=>send(entry)
  w.onmessage=e=>{
    const s=JSON.parse(e.data)
    clearTimeout(timeout);connecting=false
@@ -163,7 +213,9 @@ function lobby(){
  const settings=solo?
    '<h3>'+I('UserRound')+'选择身份</h3><div class="pickers">'+Object.entries(roles).map(([r,v])=>'<button data-action="role" data-value="'+r+'" class="'+(role===r?'selected':'')+'">'+I(r==='hunter'?'Crosshair':r==='hider'?'Box':'Shuffle')+v+'</button>').join('')+'</div>'+personCount+'<div class="note">练习时可提前结束躲藏阶段，立即开始搜寻。</div>'+split:
    '<h3>'+I('Users')+'房间成员<span>'+n+' / 8</span></h3><div class="roster">'+people+'</div>'+personCount+split
- const invite=solo?'<span class="note">躲藏 120 秒　·　搜寻 180 秒</span>':'<button data-action="invite" class="invite" title="复制邀请链接"><span>邀请同一网络的好友加入</span><b>'+I('Link')+safe(network)+'/ '+I('Copy')+'</b></button>'
+ const invite=solo?'<span class="note">躲藏 120 秒　·　搜寻 180 秒</span>':online?
+   '<button data-action="invite" class="push milk cloudInvite">'+I('Link')+'复制邀请链接</button>':
+   '<button data-action="invite" class="invite" title="复制邀请链接"><span>邀请同一网络的好友加入</span><b>'+I('Link')+safe(network)+'/ '+I('Copy')+'</b></button>'
  const header=solo?'人机练习':'联机房间'
  const codeBtn=solo?'':'<button class="roomcode row" title="复制房间号" data-action="copy">房间号 <strong>'+code+'</strong>'+I('Copy')+'</button>'
  $('lobby').innerHTML='<div class="panel room"><div class="row head"><div class="row"><h2>'+header+'</h2>'+codeBtn+'</div>'+round('X','leave','退出房间')+'</div><div class="roommain"><div><h3>'+I('Map')+'游戏场景</h3><div class="mapgrid">'+mapCards+'</div></div><div class="settings">'+settings+'</div></div><div class="row bottom">'+invite+(mine?btn('start',solo?'开始练习':'开始游戏','gold','Play'):'<div class="note">等待房主开始游戏</div>')+'</div></div>'
@@ -182,7 +234,7 @@ function receive(snapshot){
  if(change){modal='';close();$('notice').hidden=true}
  if(room.phase==='lobby'){
     if(change){match.stop();screen('lobby')}
-    lobby()
+    if(change||!cloud||JSON.stringify(prev)!==JSON.stringify(room))lobby()
  }else if(room.phase==='end'){
     if(change){
       match.finish(room)
@@ -190,7 +242,7 @@ function receive(snapshot){
     }
     if(change||room.players.length!==prev?.players.length)end()
  }else{
-   if(change&&room.phase==='hide'){
+   if(change&&(room.phase==='hide'||!match.active)){
      screen('game')
      try{match.start(room)}
      catch(e){

@@ -1,0 +1,162 @@
+// A room is an ordered, transient simulation. A single UPDATE ... RETURNING
+// appends a packet and returns the exact prefix ending in that packet. Workers
+// in different regions never have to share process memory or an open socket.
+import { Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
+
+const TTL=120000, ABSENT=35000
+const rand=()=>crypto.getRandomValues(new Uint32Array(1))[0]
+const uuid=()=>crypto.randomUUID()
+const unique=()=>uuid().replaceAll('-','')
+const missing='房间不存在或已关闭，请核对邀请链接'
+const expired='你已离开房间，请重新加入'
+const serialize=r=>JSON.stringify({game:packGame(r.game),members:r.members,at:r.at})
+const active=g=>g.phase==='hunt'||g.phase==='hide'
+
+function advance(room,event) {
+  const {members,game}=room
+  // Packets from different regions may arrive slightly out of wall clock order.
+  const at=room.at=Math.max(room.at,event.at)
+  if(active(game)){
+    // Keep jump and movement timing stable on longer round trips, but never
+    // integrate an unattended tab's entire absence.
+    for(let i=0;i<3&&active(game)&&at-game.at>220&&at-game.at<=850;i++)game.tick(game.at+200)
+    game.tick(at)
+  }
+  for(const [key,member] of Object.entries(members)){
+    if(at-member.seen>ABSENT){
+      game.leave(member.id)
+      delete members[key]
+    }
+  }
+  if(!game.humans.length)return {error:missing}
+  const {token,type}=event
+  if(type==='join'){
+    const error=game.join(event.id,event.name)
+    if(error)return {error}
+    members[token]={id:event.id,seq:0,seen:at}
+    return {id:event.id,token}
+  }
+  const member=members[token]
+  if(!member)return {error:expired}
+  const {id}=member
+  if(type==='leave'){
+    game.leave(id)
+    delete members[token]
+    return {left:true}
+  }
+  member.seen=at
+  if(event.seq>member.seq){
+    member.seq=event.seq
+    member.warning=''
+    for(const cmd of event.commands){
+      const warning=game.command(id,cmd,at)
+      if(warning)member.warning=warning
+    }
+  }
+  return {id,warning:member.warning||undefined}
+}
+
+async function create(db,entry,ctx,now) {
+  const id='p'+unique().slice(0,16),token=unique()
+  const game=new Game()
+  const err=game.join(id,entry.name)||game.command(id,{type:'setup',map:entry.map},now)
+  if(err)return {error:err}
+  const room={game,at:now,members:{[token]:{id,seq:0,seen:now}}}
+  // Abandoned rooms stop accepting packets even before the periodic sweep.
+  ctx.waitUntil(db.prepare('DELETE FROM rooms WHERE code IN (SELECT code FROM rooms WHERE touched < ? LIMIT 64)').bind(now-TTL).run())
+  for(let trial=0;trial<5;trial++){
+    game.code=String(100000+rand()%900000)
+    const created=await db.prepare('INSERT OR IGNORE INTO rooms (code,revision,touched,snapshot) VALUES (?,?,?,?) RETURNING code')
+      .bind(game.code,uuid(),now,serialize(room)).first()
+    if(created)return {token,state:game.snapshot(id,now)}
+  }
+  return {error:'房间繁忙，请稍后重试'}
+}
+
+function packet(data,now){
+  const event={at:now,seed:rand(),type:data.type}
+  if(event.type==='join')return {...event,name:data.name,id:'p'+unique().slice(0,16),token:unique()}
+  if(typeof data.token!=='string'||!/^[0-9a-f]{32}$/.test(data.token))return null
+  event.token=data.token
+  if(event.type==='leave')return event
+  if(event.type!=='sync'||!Number.isSafeInteger(data.seq)||data.seq<=0||
+      !Array.isArray(data.commands)||data.commands.length>10)return null
+  event.seq=data.seq
+  event.commands=[]
+  for(const cmd of data.commands){
+    if(!cmd||typeof cmd!=='object'||Array.isArray(cmd))return null
+    switch(cmd.type){
+      case 'input':case 'shoot':
+        if([cmd.forward,cmd.right,cmd.yaw,cmd.pitch].some(x=>x!==undefined&&(!Number.isFinite(x)||Math.abs(x)>1e7)))return null
+        event.commands.push({type:cmd.type,yaw:cmd.yaw,pitch:cmd.pitch,forward:cmd.forward,right:cmd.right,jump:cmd.jump===true})
+        break
+      case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
+      case 'setup':event.commands.push({type:'setup',map:cmd.map,bots:cmd.bots});break
+      case 'start':case 'lobby':case 'skip':event.commands.push({type:cmd.type});break
+      default:return null
+    }
+  }
+  return event
+}
+
+async function compact(db,room,row){
+  // Compare the revision, not the size: if packets arrived while we processed
+  // the prefix, keep their suffix untouched. A competing compactor can win.
+  const code=room.game.code
+  if(!room.game.humans.length){
+    await db.prepare('DELETE FROM rooms WHERE code=? AND revision=?').bind(code,row.revision).run()
+    return
+  }
+  await db.prepare('UPDATE rooms SET revision=?,snapshot=?,inbox=substr(inbox,length(?)+1) WHERE code=? AND revision=?')
+    .bind(uuid(),serialize(room),row.inbox,code,row.revision).run()
+}
+
+export async function roomRequest(db,ctx,data,now=Date.now()){
+  if(!data||typeof data!=='object')return {error:'无效的请求'}
+  if(data.type==='create'||data.type==='join'){
+    if(typeof data.name!=='string'||!data.name.trim()||data.name.length>48)return {error:'请输入有效昵称'}
+    if(data.type==='create')return create(db,data,ctx,now)
+  }
+  const code=String(data.code)
+  if(!/^[1-9]\d{5}$/.test(code))return {error:'请输入 6 位房间号'}
+  const event=packet(data,now)
+  if(!event)return {error:'无效的操作，请刷新页面'}
+  const text=JSON.stringify(event)+'\n'
+  const row=await db.prepare(`UPDATE rooms SET inbox=inbox||?, touched=max(touched,?)
+    WHERE code=? AND touched>? AND length(inbox)<131072
+      AND (?=1 OR instr(snapshot,?)>0 OR instr(inbox,?)>0)
+    RETURNING revision,snapshot,inbox`).bind(text,now,code,now-TTL,event.type==='join'?1:0,event.token,event.token).first()
+  if(!row)return {error:event.type==='join'?missing:expired}
+  const before=JSON.parse(row.snapshot)
+  const room={...before,game:unpackGame(before.game)}
+  let result
+  for(const line of row.inbox.trimEnd().split('\n')){
+    const e=JSON.parse(line)
+    result=withEventSeed(e.seed,()=>advance(room,e))
+  }
+  if(room.at-before.at>=150||row.inbox.length>=5000||event.type!=='sync'||!room.game.humans.length){
+    ctx.waitUntil(compact(db,room,row))
+  }
+  if(result.error||result.left)return result
+  return {token:result.token,state:room.game.snapshot(result.id,room.at),warning:result.warning}
+}
+
+export async function endpoint(request,env,ctx){
+  const reply=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
+  if(request.method!=='POST')return reply({error:'请使用游戏客户端'},405)
+  if(request.headers.get('sec-fetch-site')==='cross-site')return reply({error:'请从游戏页面发起请求'},403)
+  if(!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return reply({error:'消息格式不正确'},415)
+  if(Number(request.headers.get('content-length'))>4096)return reply({error:'数据过长'},413)
+  let data
+  try{
+    const body=await request.text()
+    if(body.length>4096)return reply({error:'数据过长'},413)
+    data=JSON.parse(body)
+  }catch{return reply({error:'消息格式不正确'},400)}
+  try{
+    return reply(await roomRequest(env.DB,ctx,data))
+  }catch(err){
+    console.error('Room operation failed',err.name,err.message?.slice(0,150))
+    return reply({error:'服务器正在恢复，请稍后重试'},503)
+  }
+}

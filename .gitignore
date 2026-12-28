@@ -3,3 +3,7 @@ release/
 .DS_Store
 .playwright/
 *.log
+
+.sites-public/
+dist/
+.openai/hosting.json

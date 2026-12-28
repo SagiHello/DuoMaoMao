@@ -9,11 +9,21 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const size = p => shapes[p.shape] || STICK;
 const validColor = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 const distance = (a,b) => Math.hypot(a.x-b.x, a.z-b.z);
-const randomOf = items => items[Math.floor(Math.random()*items.length)];
+// An ordered cloud event may be replayed by another Worker before its snapshot
+// is saved. Give the game simulation the same draws on each replay. Session
+// credentials and room codes are generated separately by the server.
+let random = Math.random;
+export function withEventSeed(seed, run) {
+  const previous=random;
+  random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  try { return run(); }
+  finally { random=previous; }
+}
+const randomOf = items => items[Math.floor(random()*items.length)];
 const shuffled = items => {
   const result = [...items];
   for (let i=result.length-1; i>0; i--) {
-    const j=Math.floor(Math.random()*(i+1));
+    const j=Math.floor(random()*(i+1));
     [result[i],result[j]]=[result[j],result[i]];
   }
   return result;
@@ -201,7 +211,7 @@ function setGoal(game,p,hide) {
     for (const next of n.edges) {
       if (!parents.has(next)) {parents.set(next,n);queue.push(next);}
     }
-    let score=Math.random()*6 + Math.min(distance(n,p),6)*.65;
+    let score=random()*6 + Math.min(distance(n,p),6)*.65;
     if (hide) {
       score+=n.cover + (n.color?.length?1:0) - Math.max(0,n.z-4);
       if (nearby.some(q=>distance(n,q.brain?.goal||q)<2)) score-=9;
@@ -277,9 +287,9 @@ function botHunt(game,p,dt,now) {
       const line=sightLine(game,p,q);
       if (!line || line.dist>10 || (line.dist>2&&Math.cos(line.yaw-p.yaw)<.1)) continue;
       const chance=q.shape<0 ? .85 : q.moving ? .32 : .13*Math.max(0,1-line.dist/6)*visibility(game,q);
-      if (Math.random()<chance) {
+      if (random()<chance) {
         b.target=q.id;
-        b.fireAt=now+850+Math.random()*650;
+        b.fireAt=now+850+random()*650;
         break;
       }
     }
@@ -291,9 +301,9 @@ function botHunt(game,p,dt,now) {
       p.moving=false;
       p.yaw=line.yaw; p.pitch=line.pitch;
       if (now>=b.fireAt) {
-        if (Math.random()>.76) p.yaw+=.24;
+        if (random()>.76) p.yaw+=.24;
         fire(game,p,now);
-        b.fireAt=now+1150+Math.random()*800;
+        b.fireAt=now+1150+random()*800;
       }
       return;
     }
@@ -517,4 +527,55 @@ export class Game {
 function playerView(p) {
   const {input,lastShot,...hidden}=player(p.id,p.name,p.bot);
   return hidden;
+}
+
+// Private server checkpoints. Only snapshot() should ever be sent to a player.
+// The level's deterministic node order lets us omit the entire cyclic graph.
+export function packGame(game) {
+  const {nodes,boxes,colors,players,shots,...state}=game;
+  if (nodes) {
+    // A lobby can select a different map before start() replaces its old graph.
+    for (const [map,data] of levels) if (data.nodes===nodes) state.levelMap=map;
+  }
+  state.players=Array.from(players.values(),p=>{
+    const {brain,input,lastShot,...record}=p;
+    record.input={...input,at:Number.isFinite(input.at)?input.at:null};
+    record.lastShot=Number.isFinite(lastShot)?lastShot:null;
+    if (brain) record.brain={
+      ...brain,goal:nodes.indexOf(brain.goal),path:brain.path.map(n=>nodes.indexOf(n))
+    };
+    return record;
+  });
+  state.shots=shots.map(s=>({...s}));
+  return state;
+}
+
+export function unpackGame(checkpoint) {
+  const {levelMap,players,shots,...state}=checkpoint;
+  const game=Object.assign(new Game(state.code),state);
+  if (levelMap) Object.assign(game,level(levelMap));
+  for (const record of players) {
+    const {brain,input,lastShot,...p}=record;
+    p.input={...input,at:input.at??-Infinity};
+    p.lastShot=lastShot??-Infinity;
+    if (brain) p.brain={
+      ...brain,goal:game.nodes[brain.goal],path:brain.path.map(i=>game.nodes[i])
+    };
+    game.players.set(p.id,p);
+  }
+  game.shots=shots.map(s=>({...s}));
+  return game;
+}
+
+// Predict one movement step on a local snapshot copy. Call only when controls
+// are unlocked. The server still handles all hit, disguise and phase changes.
+export function predictPlayer(p,map,input,dt) {
+  if (!p.hp || p.bot || dt<=0) return p;
+  const prediction={...p,yaw:(input.yaw??p.yaw)%(2*Math.PI),input:{
+    at:0,forward:clamp(input.forward??0,-1,1),right:clamp(input.right??0,-1,1),
+    jump:input.jump===true
+  }};
+  step({players:[prediction],boxes:level(map).boxes,phase:'hunt'},dt,0);
+  const {input:ignored,...next}=prediction;
+  return Object.assign(p,next);
 }

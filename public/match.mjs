@@ -1,7 +1,7 @@
 import {icon as I} from './icons.mjs'
 import {View} from './render.mjs'
 import {shapes} from './world.mjs'
-import {SHOT_MS} from './engine.mjs'
+import {SHOT_MS,predictPlayer} from './engine.mjs'
 
 const $=id=>document.getElementById(id)
 const canvas=$('world'),keys=new Set()
@@ -24,6 +24,19 @@ function toolBar(){
  const palette=colors.map(c=>'<button data-action="color" data-value="'+c+'" style="background:'+c+'" title="'+c+'"></button>').join('')
  $('toolbar').innerHTML='<div class="row bar">'+slots+'<button title="选择颜色 (C)" data-action="palette" class="slot" id="colorBtn">'+I('Palette')+'<b>C</b></button></div><div id="picker" hidden><div class="row"><h3>伪装颜色</h3><button data-action="palette" title="收起">'+I('X')+'</button></div><div class="colors">'+palette+'</div><div class="row pickerTools"><label class="row"><input type="color" id="custom" aria-label="自定义颜色">自定义</label><button class="row" data-action="pipette">'+I('Pipette')+'场景取色</button></div></div>'
 }
+
+// A cloud response describes the player just as the server accepted a batch
+// of input. Replay the held controls from that batch, then the newer changes.
+// The predicted copy only drives rendering. Never predict beyond a short outage.
+function advance(local,now){
+  const end=Math.min(now,local.until)
+  while(local.at<end){
+    const next=Math.min(end,local.at+1000/60)
+    predictPlayer(local.player,local.state.map,local.input,(next-local.at)/1000)
+    local.input.jump=false
+    local.at=next
+  }
+}
 export class Match {
  constructor(send,sound,toast,pause){
    Object.assign(this,{send,sound,toast,pause})
@@ -32,6 +45,8 @@ export class Match {
    this.bind()
  }
  resetInput(){
+   this.local=null
+   this.pending=[]
    keys.clear()
    this.stick={x:0,z:0}
    this.drag=null
@@ -90,12 +105,31 @@ export class Match {
  get controls(){return this.active&&!this.paused&&!this.blind}
  get playing(){return this.controls&&this.me?.hp>0}
  get alone(){return this.state?.code==='000000'}
+ reconcile(room,me){
+   if(!this.playing||room.phase==='end'){
+     this.local=null
+     this.pending=[]
+     return
+   }
+   const now=performance.now()
+   const at=clamp(room.localInputAt??now,now-650,now)
+   const player={...me}
+   const state={...room,players:room.players.map(p=>p.id===me.id?player:p)}
+   const local=this.local={player,state,at,until:now+650,input:{...room.localInput}}
+   this.pending=this.pending.filter(change=>change.at>at)
+   for(const change of this.pending){
+     advance(local,change.at)
+     local.input={...change.input}
+   }
+   advance(local,now)
+ }
  receive(room){
    if(!this.active)return
    const old=this.me,prior=this.state?.phase
    this.state=room
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
+   if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
    this.deadline=performance.now()+room.remaining
    if(prior!==room.phase&&room.phase!=='end'){
      this.sound('start')
@@ -279,6 +313,7 @@ export class Match {
    if(!this.active||!this.state)return
    const dt=this.lastT?Math.min(.09,(t-this.lastT)/1000):.02
    this.lastT=t
+   if(this.local)advance(this.local,performance.now())
    const seconds=Math.max(0,Math.ceil((this.deadline-performance.now())/1000))
    const timer=two(Math.floor(seconds/60))+':'+two(seconds%60)
    if($('time').textContent!==timer){
@@ -293,11 +328,15 @@ export class Match {
        this.lastInput=t
        const msg={type:'input',yaw:this.yaw,pitch:this.pitch,jump:this.jump,
          forward:axis('KeyW','KeyS')+this.stick.z,right:axis('KeyD','KeyA')+this.stick.x}
-       if(this.jump&&this.me.onGround)this.sound('jump')
+       if(this.jump&&(this.local?.player??this.me).onGround)this.sound('jump')
+       if(this.local&&this.local.at<this.local.until){
+         this.pending.push({at:this.local.at,input:msg})
+         this.local.input={...msg}
+       }
        this.jump=false
        this.send(msg)
      }
    }
-   if(!this.blind)this.view.draw(this.state,this.me.hp?this.me.id:this.spectator,this.yaw,this.pitch,dt,t/1000)
+   if(!this.blind)this.view.draw(this.local?.state??this.state,this.me.hp?this.me.id:this.spectator,this.yaw,this.pitch,dt,t/1000)
  }
 }

@@ -294,3 +294,13 @@ kbd{font:800 .86em system-ui;padding:.05em .38em;background:#fbfdff;color:#12315
 @media(max-height:490px){
   #game:not([hidden]) ~ #notice{font-size:.88em;top:4.85em;max-width:50vw}
 }
+
+/* Public lobby */
+.cloudSpin{animation:cloudSpin .84s linear infinite}
+@keyframes cloudSpin{to{rotate:360deg}}
+#joinForm #guestName{font-size:max(16px,1.1em);height:2.7em}
+.room .bottom .cloudInvite{width:auto;min-width:41.5%}
+@media(max-width:700px) and (orientation:portrait){
+ .room .bottom:has(.cloudInvite){gap:.65em}
+ .room .bottom:has(.cloudInvite) .push{font-size:1.04em;flex:1;padding-inline:.4em;letter-spacing:0}
+}

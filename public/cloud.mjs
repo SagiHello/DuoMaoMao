@@ -1,0 +1,124 @@
+// The session token lives only in this instance. Only a room number goes in links.
+const endpoint='/api/room'
+const options=payload=>({
+  method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify(payload),cache:'no-store',referrerPolicy:'no-referrer'
+})
+const active=state=>state.phase==='hide'||state.phase==='hunt'
+const cadence=state=>{
+  if(!active(state)||document.hidden)return 1500
+  if(state.phase==='hide'&&state.players.find(p=>p.id===state.id)?.role==='hunter'){
+    return state.remaining>1200?1000:120
+  }
+  return 110
+}
+
+export class CloudRoom {
+  constructor(receive,notify,failed){
+    Object.assign(this,{receive,notify,failed})
+    this.seq=0
+    this.commands=[]
+    this.visibility=()=>{
+      if(document.hidden)this.input=null
+      this.schedule(0)
+    }
+    document.addEventListener('visibilitychange',this.visibility)
+  }
+
+  open(entry){
+    this.exchange(entry)
+  }
+
+  send(msg){
+    if(this.closed||!this.state)return
+    if(msg.type==='input'){
+      // Replace stale axes and angles, but do not lose a quick jump between polls.
+      this.input={...msg,jump:!!(msg.jump||this.input?.jump)}
+      this.inputAt=performance.now()
+    }else{
+      if(this.commands.length>=20)return this.notify('网络较慢，请稍后再试')
+      this.commands.push(msg)
+      if(!active(this.state))this.schedule(0)
+    }
+  }
+
+  schedule(delay){
+    if(this.closed||this.busy||!this.state)return
+    clearTimeout(this.timer)
+    this.timer=setTimeout(()=>this.sync(),delay)
+  }
+
+  sync(){
+    const now=performance.now()
+    let input=this.input
+    this.input=null
+    if(input&&now-this.inputAt>250)input=null
+    if(!input&&(this.lastInput?.forward||this.lastInput?.right)){
+      // Opening the menu or switching tabs stops the frame loop producing input.
+      input={...this.lastInput,jump:false,forward:0,right:0}
+    }
+    this.lastInput=input
+    const commands=this.commands.splice(0,input?9:10)
+    if(input)commands.unshift(input)
+    this.exchange({type:'sync',...this.session,seq:++this.seq,commands},now)
+  }
+
+  async exchange(packet,sentAt=performance.now(),attempt=0){
+    if(this.closed)return
+    this.busy=true
+    const sync=packet.type==='sync'
+    const started=performance.now()
+    const request=this.request=new AbortController()
+    const timeout=setTimeout(()=>request.abort(),sync?3800:11000)
+    let data
+    try{
+      const response=await fetch(endpoint,{...options(packet),signal:request.signal})
+      if(response.status>=500||response.status===429||response.status===408)throw Error()
+      data=await response.json()
+      if(!data.error&&(!data.state||(!sync&&!data.token)))throw Error()
+    }catch{
+      if(this.closed)return
+      // Never retry a join/create that might already have made a player.
+      // A sync retry uses exactly the same sequence number and command batch.
+      if(sync&&attempt<3){
+        if(attempt===1)this.notify('网络不稳定，正在重新连接…')
+        this.timer=setTimeout(()=>this.exchange(packet,sentAt,attempt+1),300*2**attempt)
+        return
+      }
+      return this.failed(sync?'连接中断，请重新加入房间':'连不上游戏服务器，请检查网络后重试')
+    }finally{
+      clearTimeout(timeout)
+    }
+    if(this.closed)return
+    if(data.error)return this.failed(data.error)
+    this.busy=false
+    const next=data.state
+    if(!sync)this.session={code:next.code,token:data.token}
+    if(packet.commands?.[0]?.type==='input'){
+      next.localInputAt=sentAt
+      next.localInput=packet.commands[0]
+    }
+    if(this.state&&active(this.state)&&!active(next)){
+      this.lastInput=this.input=null
+      this.commands.length=0
+    }
+    this.state=next
+    this.receive(next)
+    if(data.warning)this.notify(data.warning)
+    else if(attempt>=2)this.notify('连接已恢复')
+    const delay=this.commands.length&&!active(next)?0:cadence(next)
+    this.schedule(Math.max(0,delay-(performance.now()-started)))
+  }
+
+  close(){
+    if(this.closed)return
+    this.closed=true
+    clearTimeout(this.timer)
+    this.request?.abort()
+    document.removeEventListener('visibilitychange',this.visibility)
+    if(this.session){
+      fetch(endpoint,{...options({type:'leave',...this.session}),keepalive:true}).catch(()=>{})
+      this.session=null
+    }
+  }
+}

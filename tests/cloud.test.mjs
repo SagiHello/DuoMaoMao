@@ -1,0 +1,88 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {readFileSync} from 'node:fs'
+import {roomRequest} from '../cloud/rooms.mjs'
+
+function simulate(){
+ const sql=new DatabaseSync(':memory:')
+ sql.exec(readFileSync(new URL('../drizzle/0000_rooms.sql',import.meta.url),'utf8'))
+ const pending=[]
+ const ctx={waitUntil:p=>pending.push(p)}
+ const db={prepare:q=>({bind:(...args)=>({
+    first:async()=>sql.prepare(q).get(...args),
+    run:async()=>sql.prepare(q).run(...args)
+ })})}
+ const call=async (data,at=0)=>{
+   const reply=await roomRequest(db,ctx,data,at)
+   await Promise.all(pending.splice(0))
+   return reply
+ }
+ return {sql,call,db,ctx}
+}
+
+test('cloud: 8 people, no credentials leak, synchronized role allocation and map, no early shot',async()=>{
+ const {call}=simulate()
+ const host=await call({type:'create',name:'房主',map:'gallery'})
+ const {code}=host.state
+ const states=[host]
+ for(let i=1;i<8;i++)states.push(await call({type:'join',code,name:'玩家'+i}))
+ assert.match((await call({type:'join',name:'9',code})).error,/满/)
+ const sync=(i,seq,commands=[],at=0)=>call({type:'sync',code,token:states[i].token,seq,commands},at)
+ const start=await sync(0,1,[{type:'start'}])
+ assert.equal(start.state.players.length,8)
+ assert.equal(start.state.players.filter(p=>p.role==='hunter').length,2)
+ for(const [i,s] of states.entries()){
+   const r=await sync(i,2,[{type:'shoot'}],50)
+   assert.equal(r.state.map,'gallery')
+   assert.equal(r.state.phase,'hide')
+   assert.equal(r.state.shots.length,0)
+   assert(!JSON.stringify(r).includes(s.token))
+   assert.deepEqual(r.state.players.map(p=>p.role),start.state.players.map(p=>p.role))
+ }
+ const invalid=await call({type:'sync',token:'f'.repeat(32),seq:999,commands:[],code})
+ assert.ok(invalid.error)
+ const leave=await call({type:'leave',code,token:host.token},100)
+ assert.equal(leave.left,true)
+ assert.equal((await sync(1,3,[],100)).state.host,states[1].state.id)
+})
+test('cloud: movement, lock, sequential shots, idempotent retry, rematch and cleanup',async()=>{
+ const {call,sql}=simulate()
+ const a=await call({type:'create',name:'甲'}),{code}=a.state
+ const b=await call({type:'join',code,name:'乙'})
+ const sync=(client,seq,commands,at)=>call({type:'sync',code,token:client.token,seq,commands},at)
+ const s=await sync(a,1,[{type:'start'}],100)
+ const [hunter,hider]=s.state.players.find(p=>p.id===a.state.id).role==='hunter'?[a,b]:[b,a]
+ let seq=2
+ for(let t=200;t<120100;t+=18000){
+   await sync(hider,seq,[],t)
+   await sync(hunter,seq++,[],t)
+ }
+ const shoot=[{type:'shoot',yaw:0,pitch:0}]
+ const blocked=await sync(hunter,seq++,shoot,120099)
+ assert.equal(blocked.state.phase,'hide')
+ assert.equal(blocked.state.shots.length,0)
+ const hit=await sync(hunter,seq,shoot,120100)
+ assert.equal(hit.state.phase,'hunt')
+ assert.equal(hit.state.shots.length,1)
+ assert.equal(hit.state.players.find(p=>p.role==='hider').hp,1)
+ const again=await sync(hunter,seq,shoot,120500)
+ assert.equal(again.state.phase,'hunt')
+ const win=await sync(hunter,++seq,shoot,120600)
+ assert.equal(win.state.winner,'hunter')
+ assert.equal((await sync(a,++seq,[{type:'lobby'}],120700)).state.phase,'lobby')
+ for(const p of [a,b])await call({type:'leave',code,token:p.token},120800)
+ assert.equal(sql.prepare('SELECT count(*) AS n FROM rooms').get().n,0)
+})
+test('cloud: checkpoints can finish out of order while clients issue simultaneous commands',async()=>{
+ const {call,db,ctx}=simulate()
+ const a=await call({type:'create',name:'一号'}), {code}=a.state
+ const group=await Promise.all(Array.from({length:7},(_,i)=>roomRequest(db,ctx,{type:'join',name:'客人'+i,code},50)))
+ const start=await call({type:'sync',code,token:a.token,seq:1,commands:[{type:'start'}]},100)
+ assert.equal(start.state.players.length,8)
+ const roster=start.state.players.map(p=>[p.id,p.role])
+ for(const g of group){
+   const fresh=await call({type:'sync',code,token:g.token,seq:1,commands:[]},132)
+   assert.deepEqual(fresh.state.players.map(p=>[p.id,p.role]),roster)
+ }
+})
