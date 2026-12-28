@@ -7,7 +7,9 @@ export const pagesRoot=typeof location!=='undefined'
   ? location.origin+'/DuoMaoMao/' : ''
 const endpoint=pagesRoot?'https://duomaomao-3d.rosyflour256.chatgpt.site/api/room':'/api/room'
 const options=payload=>({
-  method:'POST', headers:{'Content-Type':'application/json'},
+  // A closing tab may disappear before a CORS preflight can complete. Use a
+  // simple POST for this message only, with the token still in the body.
+  method:'POST', headers:{'Content-Type':pagesRoot&&payload.type==='leave'?'text/plain;charset=UTF-8':'application/json'},
   ...(pagesRoot?{credentials:'omit',redirect:'error'}:{}),
   body:JSON.stringify(payload),cache:'no-store',referrerPolicy:'no-referrer'
 })
@@ -43,6 +45,14 @@ export class CloudRoom {
       this.input={...msg,jump:!!(msg.jump||this.input?.jump)}
       this.inputAt=performance.now()
     }else{
+      // Only the latest unsent bot count matters. Keep map changes and
+      // commands already in flight separate so they retain their ordering.
+      const last=this.commands[this.commands.length-1]
+      if(msg.type==='setup'&&last?.type==='setup'&&msg.bots!==undefined&&last.bots!==undefined&&
+         msg.map===undefined&&last.map===undefined){
+        this.commands[this.commands.length-1]=msg
+        return
+      }
       if(this.commands.length>=20)return this.notify('网络较慢，请稍后再试')
       this.commands.push(msg)
       if(!active(this.state))this.schedule(0)

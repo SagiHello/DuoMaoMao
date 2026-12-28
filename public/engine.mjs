@@ -344,6 +344,7 @@ export class Game {
     this.role='random';
     this.phase='lobby';
     this.winner='';
+    this.endReason='';
     this.round=0;
     this.shots=[];
     this.sequence=0;
@@ -365,13 +366,13 @@ export class Game {
     else this.role='random';
     return '';
   }
-  leave(id) {
+  leave(id,reason='leave') {
     this.players.delete(id);
     if (this.host===id) this.host=this.humans[0]?.id||'';
     if (!this.humans.length) {
       this.players.clear();
       this.reset();
-    } else this.checkWin();
+    } else this.checkWin(reason);
   }
   setBots(n) {
     for (let i=0;i<BOT_NAMES.length;i++) {
@@ -381,7 +382,7 @@ export class Game {
     }
   }
   reset() {
-    this.phase='lobby';this.winner='';this.deadline=0;this.shots=[];
+    this.phase='lobby';this.winner='';this.endReason='';this.deadline=0;this.shots=[];
     for (const [id,p] of this.players) this.players.set(id,player(id,p.name,p.bot));
   }
   start(now) {
@@ -414,16 +415,17 @@ export class Game {
     }
     for (const p of placed) if (p.bot) setGoal(this,p,p.role==='hider');
   }
-  finish(winner) {
+  finish(winner,reason='') {
     this.phase='end';
     this.winner=winner;
+    this.endReason=reason;
     for (const p of this.players.values()) p.moving=false;
   }
-  checkWin() {
+  checkWin(reason='') {
     if (this.phase!=='hide'&&this.phase!=='hunt') return;
     const alive=[...this.players.values()].filter(p=>p.hp>0);
-    if (!alive.some(p=>p.role==='hider')) this.finish('hunter');
-    else if (!alive.some(p=>p.role==='hunter')) this.finish('hider');
+    if (!alive.some(p=>p.role==='hider')) this.finish('hunter',reason);
+    else if (!alive.some(p=>p.role==='hunter')) this.finish('hider',reason);
   }
   command(id,msg,now=Date.now()) {
     const p=this.players.get(id);
@@ -520,7 +522,7 @@ export class Game {
     const active=this.phase==='hide'||this.phase==='hunt';
     return {type:'state',code:this.code,id,host:this.host,map:this.map,bots:this.bots,
       role:this.role,phase:this.phase,remaining:active?Math.max(0,this.deadline-now):0,
-      winner:this.winner,round:this.round,players,shots};
+      winner:this.winner,endReason:this.endReason,round:this.round,players,shots};
   }
 }
 

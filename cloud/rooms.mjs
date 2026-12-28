@@ -3,7 +3,7 @@
 // in different regions never have to share process memory or an open socket.
 import { Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
 
-const TTL=120000, ABSENT=35000
+const TTL=120000, ACTIVE_ABSENCE=15000, LOBBY_ABSENCE=35000
 const rand=()=>crypto.getRandomValues(new Uint32Array(1))[0]
 const uuid=()=>crypto.randomUUID()
 const unique=()=>uuid().replaceAll('-','')
@@ -22,9 +22,12 @@ function advance(room,event) {
     for(let i=0;i<3&&active(game)&&at-game.at>220&&at-game.at<=850;i++)game.tick(game.at+200)
     game.tick(at)
   }
+  // During play, allow several missed polls and transient network retries.
+  // Keep the more generous grace period while players are inviting friends.
+  const grace=active(game)?ACTIVE_ABSENCE:LOBBY_ABSENCE
   for(const [key,member] of Object.entries(members)){
-    if(at-member.seen>ABSENT){
-      game.leave(member.id)
+    if(at-member.seen>grace){
+      game.leave(member.id,'disconnect')
       delete members[key]
     }
   }
@@ -166,7 +169,11 @@ export async function endpoint(request,env,ctx){
     }})
   }
   if(request.method!=='POST')return reply({error:'请使用游戏客户端'},405)
-  if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return reply({error:'消息格式不正确'},415)
+  const contentType=request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+  // Only the trusted Pages client may submit a preflight-free leave. It still
+  // needs the same room code and private session token as a JSON leave.
+  const plainLeave=pages&&contentType==='text/plain'
+  if(!plainLeave&&contentType!=='application/json')return reply({error:'消息格式不正确'},415)
   if(Number(request.headers.get('content-length'))>4096)return reply({error:'数据过长'},413)
   let data
   try{
@@ -174,6 +181,7 @@ export async function endpoint(request,env,ctx){
     if(body.length>4096)return reply({error:'数据过长'},413)
     data=JSON.parse(body)
   }catch{return reply({error:'消息格式不正确'},400)}
+  if(plainLeave&&data?.type!=='leave')return reply({error:'消息格式不正确'},415)
   try{
     return reply(await roomRequest(env.DB,ctx,data))
   }catch(err){

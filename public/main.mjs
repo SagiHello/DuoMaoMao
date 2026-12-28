@@ -3,6 +3,8 @@ import {maps} from './world.mjs'
 import {icon as I} from './icons.mjs'
 import {Match} from './match.mjs'
 import {CloudRoom,pagesRoot} from './cloud.mjs'
+import {Lobby,roles} from './lobby.mjs'
+import {practiceSettings,roomCodeError,memberNotice,outcomeText} from './session.mjs'
 
 const $=id=>document.getElementById(id)
 const safe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -13,10 +15,12 @@ const online=!!window.DUO_PUBLIC
 let room,solo,ws,cloud,connecting=false,modal='',network=origin
 const invitation=code=>(pagesRoot||network+'/')+'?room='+code
 let noticeTimer,audio,enabled=true,selectedMap='home'
+let practice=practiceSettings()
 let nickname='玩家'+Math.floor(1000+Math.random()*9000)
 try{
  nickname=localStorage.getItem('nickname')||nickname
  enabled=localStorage.getItem('sound')!=='mute'
+ practice=practiceSettings(JSON.parse(localStorage.getItem('practice')))
 }catch{}
 $('nickname').textContent=nickname
 for(const el of document.querySelectorAll('[data-icon]'))el.outerHTML=I(el.dataset.icon)
@@ -28,6 +32,16 @@ function soundUI(){
  })
 }
 soundUI()
+function fullUI(){
+ const active=!!document.fullscreenElement
+ for(const button of document.querySelectorAll('[data-action="full"]')){
+   button.innerHTML=I(active?'Minimize':'Maximize')
+   button.title=active?'退出全屏':'全屏'
+   button.setAttribute('aria-label',button.title)
+ }
+}
+document.addEventListener('fullscreenchange',fullUI)
+fullUI()
 // Short original synthesised game effects. No background track.
 function sound(name='click'){
  if(!enabled||!audio)return
@@ -49,8 +63,10 @@ window.addEventListener('pointerdown',()=>{
 },{passive:true})
 function toast(text,ms=2300){
  clearTimeout(noticeTimer)
- $('notice').textContent=text;$('notice').hidden=false
- noticeTimer=setTimeout(()=>$('notice').hidden=true,ms)
+ const notice=$('dialogNotice')||$('notice')
+ notice.textContent=text
+ notice.hidden=false
+ noticeTimer=setTimeout(()=>notice.hidden=true,ms)
 }
 
 function screen(id){
@@ -59,36 +75,75 @@ function screen(id){
 }
 const round=(name,a,label)=>'<button class="round" title="'+label+'" data-action="'+a+'">'+I(name)+'</button>'
 const btn=(a,text,c='gold',icon='')=>'<button class="push '+c+'" data-action="'+a+'">'+(icon?I(icon):'')+text+'</button>'
+const dialog=$('dialog')
+const screens=document.querySelectorAll('main')
+let beforeDialog
 function show(kind,title,html,cls=''){
+ if(!modal)beforeDialog=document.activeElement
  modal=kind
  match.menu(true)
- $('dialog').hidden=false
- $('dialog').innerHTML='<div role="dialog" aria-modal="true" class="panel '+cls+'">'+(title?'<div class="row head"><h2>'+title+'</h2>'+round('X','close','关闭')+'</div>':'')+html+'</div>'
+ $('notice').hidden=true
+ dialog.hidden=false
+ const header=title?'<div class="row head"><h2>'+title+'</h2>'+round('X','close','关闭')+'</div>':''
+ dialog.innerHTML='<div role="dialog" aria-modal="true" aria-labelledby="dialogTitle" class="panel '+cls+'">'+header+html+'<p id="dialogNotice" class="note" role="status" hidden></p></div>'
+ dialog.querySelector('h2').id='dialogTitle'
+ const initial=dialog.querySelector('input, .push')||dialog.querySelector('button')
+ initial.focus({preventScroll:true})
+ for(const main of screens){
+   main.inert=true
+   main.setAttribute('aria-hidden','true')
+ }
+}
+function dismiss(){
+ if(connecting&&modal==='join'){
+   if(cloud)disconnectCloud()
+   if(ws){ws.onclose=ws.onmessage=ws.onopen=null;ws.close();ws=null;loading(false)}
+ }
+ modal=''
+ dialog.hidden=true
+ dialog.replaceChildren()
+ for(const main of screens){
+   main.inert=false
+   main.removeAttribute('aria-hidden')
+ }
+ match.menu(false)
+ beforeDialog?.focus({preventScroll:true})
+ beforeDialog=null
 }
 function close(){
  if(modal==='end')return
- if(cloud&&connecting&&modal==='join')disconnectCloud()
- modal=''
- $('dialog').hidden=true
- $('dialog').replaceChildren()
- match.menu(false)
+ if(modal==='confirmLeave')return pause()
+ dismiss()
 }
+const errorLine='<p class="formError" id="formError" role="alert" hidden></p>'
+function clearError(){
+ $('formError').hidden=true
+ for(const input of dialog.querySelectorAll('[aria-invalid]'))input.removeAttribute('aria-invalid')
+}
+function formError(field,text){
+ clearError()
+ $('formError').textContent=text
+ $('formError').hidden=false
+ field.setAttribute('aria-invalid','true')
+ field.focus()
+}
+dialog.addEventListener('input',()=>{if($('formError'))clearError()})
 function editName(){
- show('name','编辑昵称','<form id="nameForm"><input class="textInput" maxlength="12" autocomplete="nickname" id="userName" placeholder="输入你的昵称" aria-label="昵称" required>'+btn('save','保存')+'</form>')
+ show('name','编辑昵称','<form id="nameForm" novalidate><input class="textInput" maxlength="12" autocomplete="nickname" id="userName" placeholder="输入你的昵称" aria-label="昵称" aria-describedby="formError" required>'+errorLine+btn('save','保存')+'</form>')
  $('userName').value=nickname;$('userName').select()
 }
 function join(code=''){
  const message=online?(code?'房间号已填好，确认昵称后就能加入。':'输入好友分享的 6 位房间号。'):'与房主打开同一个游戏地址，输入房间号即可加入。'
- const nameField=online?'<label class="field" for="guestName">你的昵称</label><input id="guestName" class="textInput" maxlength="12" autocomplete="nickname" required>':''
- show('join','加入房间','<p>'+message+'</p><form id="joinForm">'+nameField+'<label class="field" for="code">房间号</label><input id="code" class="textInput code" inputmode="numeric" autocomplete="off" required maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字">'+btn('connect','加入房间','gold','LogIn')+'</form>')
+ const nameField=online?'<label class="field" for="guestName">你的昵称</label><input id="guestName" class="textInput" maxlength="12" autocomplete="nickname" aria-describedby="formError" required>':''
+ show('join','加入房间','<p>'+message+'</p><form id="joinForm" novalidate>'+nameField+'<label class="field" for="code">房间号</label><input id="code" class="textInput code" inputmode="numeric" autocomplete="off" aria-describedby="formError" required maxlength="6" pattern="[1-9][0-9]{5}" placeholder="6 位数字">'+errorLine+btn('connect','加入房间','gold','LogIn')+'</form>')
  if(online)$('guestName').value=nickname
  $('code').value=code
  if(!code)$('code').focus()
  $('code').oninput=e=>e.target.value=e.target.value.replace(/\D/g,'')
 }
-function saveName(value){
- const next=value.trim().replace(/[<>]/g,'').trim()
- if(!next){toast('请输入有效昵称');return false}
+function saveName(field){
+ const next=field.value.replace(/[<>]/g,'').trim()
+ if(!next){formError(field,'请输入有效昵称');return false}
  nickname=next
  try{localStorage.setItem('nickname',nickname)}catch{}
  $('nickname').textContent=nickname
@@ -97,9 +152,13 @@ function saveName(value){
 document.addEventListener('submit',e=>{
  e.preventDefault()
  if(e.target.id==='nameForm'){
-   if(saveName($('userName').value))close()
+   if(saveName($('userName')))close()
  }else if(e.target.id==='joinForm'){
-   if(online&&!saveName($('guestName').value))return
+   if(connecting)return
+   clearError()
+   const problem=roomCodeError($('code').value)
+   if(problem)return formError($('code'),problem)
+   if(online&&!saveName($('guestName')))return
    connect($('code').value)
  }
 })
@@ -113,21 +172,27 @@ function rules(){
 }
 function pause(){
  if(!room||!['hide','hunt'].includes(room.phase))return
- show('pause','游戏菜单','<p>'+maps[room.map]+' · '+(solo?'人机练习':'房间 '+room.code)+'　倒计时仍在继续</p><div class="ruleActions"><button class="round sound" data-action="sound"></button>'+round('Maximize','full','全屏')+'</div>'+btn('close','继续游戏')+btn('leave','退出对局','milk','LogOut'))
+ show('pause','游戏菜单','<p>'+maps[room.map]+' · '+(solo?'人机练习':'房间 '+room.code)+'　倒计时仍在继续</p><div class="ruleActions"><button class="round sound" data-action="sound"></button><button class="round full" data-action="full"></button></div>'+btn('close','继续游戏')+btn('confirmLeave','退出对局','milk','LogOut'))
  soundUI()
+ fullUI()
+}
+function confirmLeave(){
+ const warning=solo?'本次练习进度将丢失，练习设置会保留。':'退出后无法重新加入本局。'
+ show('confirmLeave','确定退出对局吗？','<p>'+warning+'</p>'+btn('close','取消','milk')+btn('leave','确认退出','red','LogOut'))
 }
 function stop(){
  if(cloud)disconnectCloud()
  if(ws){ws.onclose=ws.onmessage=ws.onopen=null;ws.close();ws=null}
  connecting=false;solo=null;room=null
- modal='';close();match.stop()
+ dismiss();match.stop();lobby.reset()
+ $('notice').hidden=true
  screen('home')
  if(location.search)try{history.replaceState(null,'',location.pathname)}catch{}
 }
 function startPractice(){
  solo=new Game()
  solo.join('me',nickname)
- solo.command('me',{type:'setup',role:'hider',map:selectedMap,bots:3})
+ solo.command('me',{type:'setup',...practice})
  receive(solo.snapshot('me'))
 }
 function send(msg){
@@ -172,73 +237,62 @@ function connect(code){
    },toast,message=>{
      if(room)stop()
      else disconnectCloud()
-     toast(message,3600)
+     if(modal==='join')formError($('code'),message)
+     else toast(message,3600)
    })
    cloud.open(entry)
    return
  }
- connecting=true
+ loading(true)
  const w=new WebSocket(origin.replace(/^http/,'ws')+'/ws')
  ws=w
  const timeout=setTimeout(()=>{if(connecting&&ws===w)w.close()},6000)
  w.onopen=()=>send(entry)
  w.onmessage=e=>{
    const s=JSON.parse(e.data)
-   clearTimeout(timeout);connecting=false
+   clearTimeout(timeout)
+   if(connecting)loading(false)
    if(s.type==='error'){
      if(!room){w.onclose=null;w.close();ws=null}
-     toast(s.message);return
+     if(modal==='join')formError($('code'),s.message)
+     else toast(s.message)
+     return
    }
    if(s.invite)network=s.invite
    receive(s)
  }
  w.onclose=()=>{
    clearTimeout(timeout)
+   if(connecting)loading(false)
    const wasConnected=!!room
    stop()
    if(wasConnected)toast('连接中断，已返回主菜单')
    else show('disconnected','未连上游戏服务器','<p>多人游戏需要由一台电脑运行房间服务。请在项目目录运行 <b>npm start</b>，再从 <b>http://localhost:3000</b> 打开游戏，同一网络的朋友可以通过房主发来的链接加入。</p>'+btn('practice','人机练习','mint','Gamepad2')+btn('close','返回主菜单','milk'))
  }
 }
-const roles={hider:'火柴人',hunter:'猎手',random:'随机'}
-const previews={home:'assets/home.jpg',garage:'assets/garage.jpg',gallery:'assets/gallery.jpg',studio:'assets/studio.jpg'}
-function lobby(){
- const {players,bots,map,role,id,host,code}=room
- const mine=host===id,n=players.length,h=n>5?2:1
- const disabled=mine?'':' disabled'
- const step=(a,icon,title,off)=>'<button title="'+title+'" class="round" data-action="'+a+'" '+(off?'disabled':disabled)+'>'+I(icon)+'</button>'
- const mapCards=Object.keys(maps).map(m=>'<button data-action="map" data-value="'+m+'" class="map '+(map===m?'chosen':'')+'" '+disabled+'><img src="'+previews[m]+'" alt=""><span>'+maps[m]+'</span>'+(m===map?I('Check'):'')+'</button>').join('')
- const people=Array.from({length:8},(_,i)=>{
-    const p=players[i]
-    return p?'<div class="person '+(p.id===id?'me':'')+'">'+(p.id===host?I('Crown','crown'):I(p.bot?'Bot':'UserRound'))+'<span>'+safe(p.name)+'</span>'+(id===p.id?'<b class="mine">我</b>':'')+'</div>':'<div class="person empty">'+I('Plus')+'</div>'
- }).join('')
- const personCount='<div class="values"><h3>'+I('Bot')+'电脑玩家</h3><div class="stepper row">'+step('less','Minus','减少电脑玩家',bots<=(solo?1:0))+bots+step('more','Plus','添加电脑玩家',n===8)+'</div></div>'
- const split='<div class="breakdown"><div class="team row">'+I('Crosshair')+'猎手 × '+h+'</div><div class="team hide row">'+I('Box')+'火柴人 × '+(n-h)+'</div></div>'
- const settings=solo?
-   '<h3>'+I('UserRound')+'选择身份</h3><div class="pickers">'+Object.entries(roles).map(([r,v])=>'<button data-action="role" data-value="'+r+'" class="'+(role===r?'selected':'')+'">'+I(r==='hunter'?'Crosshair':r==='hider'?'Box':'Shuffle')+v+'</button>').join('')+'</div>'+personCount+'<div class="note">练习时可提前结束躲藏阶段，立即开始搜寻。</div>'+split:
-   '<h3>'+I('Users')+'房间成员<span>'+n+' / 8</span></h3><div class="roster">'+people+'</div>'+personCount+split
- const invite=solo?'<span class="note">躲藏 120 秒　·　搜寻 180 秒</span>':online?
-   '<button data-action="invite" class="push milk cloudInvite">'+I('Link')+'复制邀请链接</button>':
-   '<button data-action="invite" class="invite" title="复制邀请链接"><span>邀请同一网络的好友加入</span><b>'+I('Link')+safe(network)+'/ '+I('Copy')+'</b></button>'
- const header=solo?'人机练习':'联机房间'
- const codeBtn=solo?'':'<button class="roomcode row" title="复制房间号" data-action="copy">房间号 <strong>'+code+'</strong>'+I('Copy')+'</button>'
- $('lobby').innerHTML='<div class="panel room"><div class="row head"><div class="row"><h2>'+header+'</h2>'+codeBtn+'</div>'+round('X','leave','退出房间')+'</div><div class="roommain"><div><h3>'+I('Map')+'游戏场景</h3><div class="mapgrid">'+mapCards+'</div></div><div class="settings">'+settings+'</div></div><div class="row bottom">'+invite+(mine?btn('start',solo?'开始练习':'开始游戏','gold','Play'):'<div class="note">等待房主开始游戏</div>')+'</div></div>'
-}
 function end(){
  const winner=room.winner
  const won=winner===room.players.find(p=>p.id===room.id)?.role
  const host=room.id===room.host
  const scores=room.players.map(p=>'<div class="person '+p.role+'">'+I(p.role==='hunter'?'Crosshair':'Box')+'<span>'+safe(p.name)+'</span><b class="mine">'+(p.role==='hunter'?'猎手':p.hp?'存活':'淘汰')+'</b></div>').join('')
- show('end','', '<div class="award">'+I(won?'Trophy':'ShieldCheck')+'</div><h2>'+roles[winner]+'获胜</h2><p>'+(winner==='hunter'?'所有火柴人都被淘汰了':'还有火柴人藏得好好的')+'</p><div class="roster">'+scores+'</div>'+(host?btn('start','再来一局','gold','RotateCcw'):'<p>等待房主开始下一局</p>')+'<div class="ruleActions">'+(host?btn('back','返回房间','milk'):'')+btn('leave','退出','milk')+'</div>','outcome')
+ show('end','', '<div class="award">'+I(won?'Trophy':'ShieldCheck')+'</div><h2>'+roles[winner]+'获胜</h2><p>'+outcomeText(room)+'</p><div class="roster">'+scores+'</div>'+(host?btn('start','再来一局','gold','RotateCcw'):'<p>等待房主开始下一局</p>')+'<div class="ruleActions">'+(host?btn('back',solo?'返回设置':'返回房间','milk'):'')+btn('leave','退出','milk')+'</div>','outcome')
 }
 function receive(snapshot){
  const prev=room
  room=snapshot
  const change=prev?.phase!==room.phase
- if(change){modal='';close();$('notice').hidden=true}
+ if(change){
+    if(!(prev?.phase==='hide'&&room.phase==='hunt'))dismiss()
+    $('notice').hidden=true
+    if(prev?.phase==='lobby')lobby.reset()
+ }
  if(room.phase==='lobby'){
     if(change){match.stop();screen('lobby')}
-    if(change||!cloud||JSON.stringify(prev)!==JSON.stringify(room))lobby()
+    lobby.render(room,{solo:!!solo,online,network,queued:cloud?.commands})
+    if(solo){
+      practice=practiceSettings(room)
+      try{localStorage.setItem('practice',JSON.stringify(practice))}catch{}
+    }
  }else if(room.phase==='end'){
     if(change){
       match.finish(room)
@@ -257,6 +311,10 @@ function receive(snapshot){
    }
    match.receive(room)
  }
+ if(!solo){
+   const message=memberNotice(prev,room)
+   if(message)toast(message,3600)
+ }
 }
 async function copy(text,success){
  try{
@@ -271,11 +329,12 @@ async function copy(text,success){
  toast(success)
 }
 const match=new Match(send,sound,toast,pause)
+const lobby=new Lobby($('lobby'),send)
 const actions={
  name:editName,create:()=>connect(),join:()=>join(),practice:startPractice,rules,close,pause,
- leave:stop, start:()=>send({type:'start'}),back:()=>send({type:'lobby'}),
- more:()=>send({type:'setup',bots:room.bots+1}),less:()=>send({type:'setup',bots:room.bots-1}),
- role:v=>send({type:'setup',role:v}), map:v=>{selectedMap=v;send({type:'setup',map:v})},
+ confirmLeave,leave:stop, start:()=>send({type:'start'}),back:()=>send({type:'lobby'}),
+ more:()=>lobby.adjust(1),less:()=>lobby.adjust(-1),
+ role:v=>send({type:'setup',role:v}), map:v=>{if(!solo)selectedMap=v;send({type:'setup',map:v})},
  copy:()=>copy(room.code,'已复制房间号'),invite:()=>copy(invitation(room.code),'邀请链接已复制'),
  skip:()=>send({type:'skip'}),
  sound:()=>{
@@ -290,12 +349,6 @@ const actions={
    }catch{toast('此浏览器暂不支持全屏')}
  }
 }
-document.addEventListener('fullscreenchange',()=>{
- for(const button of document.querySelectorAll('.full')){
-   button.innerHTML=I(document.fullscreenElement?'Minimize':'Maximize')
-   button.title=document.fullscreenElement?'退出全屏':'全屏'
- }
-})
 document.addEventListener('click',e=>{
  if(e.target===$('dialog'))return close()
  const el=e.target.closest('[data-action]')
@@ -306,7 +359,18 @@ document.addEventListener('click',e=>{
  else match.action(action,value)
 })
 document.addEventListener('keydown',e=>{
+ if(modal&&e.key==='Tab'){
+   const items=dialog.querySelectorAll('input:enabled,button:enabled')
+   const first=items[0],last=items[items.length-1]
+   if(!dialog.contains(document.activeElement)||document.activeElement===(e.shiftKey?first:last)){
+     e.preventDefault()
+     const target=e.shiftKey?last:first
+     target?.focus()
+   }
+   return
+ }
  if(e.code==='Escape'&&!document.pointerLockElement){
+   if(e.repeat)return
    if(modal)close()
    else if(room?.phase==='lobby')stop()
    else if(!match.cancelTool())pause()

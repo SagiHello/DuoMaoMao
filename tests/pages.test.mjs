@@ -45,13 +45,17 @@ test('Pages: reject other cross-site callers and make game errors readable to Pa
     [post('{'),400],
     [post(' '.repeat(4097)),413],
     [post('{}',{'Content-Type':'text/plain'}),415],
+    [post('{"type":"create","name":"甲"}',{'Content-Type':'text/plain'}),415],
+    [post('{"type":"sync"}',{'Content-Type':'text/plain'}),415],
+    [post('{"type":"leave"}',{'Content-Type':'text/plain',origin:site,'sec-fetch-site':'same-origin'}),415],
+    [post('{"type":"leave"}',{'Content-Type':'text/plain',origin:'https://example.org'}),403],
     [post('{}',{'Content-Type':'application/json-patch+json'}),415],
     [post('{"type":"join","name":"好友","code":"000000"}'),200]
   ]
   for(const [req,status] of cases){
     const response=await endpoint(req,{})
     assert.equal(response.status,status)
-    assert.equal(response.headers.get('Access-Control-Allow-Origin'),pages)
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'),req.headers.get('origin')===pages?pages:null)
     assert(!response.headers.has('Access-Control-Allow-Credentials'))
     assert.ok((await response.json()).error)
   }
@@ -79,5 +83,47 @@ test('Pages: a public site player can join the room created by a Pages player',a
   assert.equal(guest.state.host,host.state.id)
   const start=await endpoint(post(JSON.stringify({type:'sync',code,token:host.token,seq:1,commands:[{type:'start'}]})),{DB},ctx)
   assert.equal((await start.json()).state.phase,'hide')
+  const leave=token=>endpoint(post(JSON.stringify({type:'leave',code,token}),{'content-type':'text/plain;charset=UTF-8'}),{DB},ctx)
+  assert.ok((await (await leave(undefined)).json()).error)
+  assert.ok((await (await leave('0'.repeat(32))).json()).error)
+  const left=await leave(host.token)
+  assert.equal(left.headers.get('Access-Control-Allow-Origin'),pages)
+  assert.deepEqual(await left.json(),{left:true})
+  const poll=await endpoint(post(JSON.stringify({type:'sync',code,token:guest.token,seq:1,commands:[]}),header),{DB},ctx)
+  const {state}=await poll.json()
+  assert.equal(state.phase,'end')
+  assert.equal(state.endReason,'leave')
+  assert.equal(state.host,guest.state.id)
+  assert.equal(state.players.length,1)
   await Promise.all(jobs)
+})
+
+test('Pages: closing a tab sends a single preflight-free keepalive request',async t=>{
+  const previous={location:globalThis.location,document:globalThis.document}
+  t.after(()=>{for(const [name,value] of Object.entries(previous)){
+    if(value===undefined)delete globalThis[name]
+    else globalThis[name]=value
+  }})
+  globalThis.location=new URL(pages+'/DuoMaoMao/')
+  globalThis.document=new EventTarget()
+  const {CloudRoom}=await import('../public/cloud.mjs?pages-leave')
+  const requests=[]
+  t.mock.method(globalThis,'fetch',async (endpoint,options)=>{
+    requests.push(new Request(endpoint,options))
+    return Response.json({left:true})
+  })
+  const session={token:'f'.repeat(32),code:'123456'}
+  const room=new CloudRoom()
+  room.session=session
+  room.close()
+  room.close()
+  assert.equal(requests.length,1)
+  const [req]=requests
+  assert.equal(req.url,url)
+  assert.equal(req.keepalive,true)
+  assert.equal(req.credentials,'omit')
+  assert.equal(req.method,'POST')
+  assert.deepEqual([...req.headers.keys()],['content-type'])
+  assert.match(req.headers.get('content-type'),/^text\/plain/)
+  assert.deepEqual(await req.json(),{type:'leave',...session})
 })

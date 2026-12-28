@@ -7,6 +7,7 @@ const $=id=>document.getElementById(id)
 const canvas=$('world'),keys=new Set()
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n))
 const two=i=>String(i).padStart(2,'0')
+const livingHider=p=>p.role==='hider'&&p.hp>0
 const formPaths=[
  '<path d="M12 3l9 5v9l-9 5-9-5V8zM3 8l9 5 9-5M12 13v9"/>',
  '<circle cx="12" cy="12" r="9"/><path d="M6 10q1-4 5-4"/>',
@@ -20,7 +21,7 @@ const formPaths=[
 const formIcon=i=>'<svg viewBox="0 0 24 24" class="icon" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">'+formPaths[i]+'</svg>'
 const colors=['#edb671','#f8efd9','#dbdfe4','#81929c','#364654','#181b28','#fd6651','#ffbf38','#85ce61','#31b5ac','#3b81db','#ab7fc5']
 function toolBar(){
- const slots=[{name:'火柴人'},...shapes].map(({name},i)=>'<button class="slot" title="'+name+' ('+i+')" data-action="shape" data-value="'+(i-1)+'">'+(i===0?I('Footprints'):formIcon(i-1))+'<b>'+i+'</b></button>').join('')
+ const slots=[{name:'火柴人'},...shapes].map(({name},i)=>'<button class="slot" aria-label="'+name+' ('+i+')" title="'+name+' ('+i+')" data-action="shape" data-value="'+(i-1)+'">'+(i===0?I('Footprints'):formIcon(i-1))+'<b>'+i+'</b></button>').join('')
  const palette=colors.map(c=>'<button data-action="color" data-value="'+c+'" style="background:'+c+'" title="'+c+'"></button>').join('')
  $('toolbar').innerHTML='<div class="row bar">'+slots+'<button title="选择颜色 (C)" data-action="palette" class="slot" id="colorBtn">'+I('Palette')+'<b>C</b></button></div><div id="picker" hidden><div class="row"><h3>伪装颜色</h3><button data-action="palette" title="收起">'+I('X')+'</button></div><div class="colors">'+palette+'</div><div class="row pickerTools"><label class="row"><input type="color" id="custom" aria-label="自定义颜色">自定义</label><button class="row" data-action="pipette">'+I('Pipette')+'场景取色</button></div></div>'
 }
@@ -63,7 +64,7 @@ export class Match {
    this.yaw=0;this.pitch=-.365
    this.lastFire=-1000
    this.lastShot=0;this.lastSkin=''
-   this.spectator=null
+   this.spectate()
    this.lastT=0
    this.hudKey=''
    this.resetInput()
@@ -73,6 +74,7 @@ export class Match {
  stop(){
    this.active=false
    this.state=null
+   this.spectate()
    this.view?.clear()
    this.resetInput()
    this.unlock()
@@ -81,6 +83,7 @@ export class Match {
  finish(state){
    this.receive(state)
    this.active=false
+   this.spectate()
    this.resetInput()
    this.unlock()
    this.cancelTool()
@@ -105,6 +108,16 @@ export class Match {
  get controls(){return this.active&&!this.paused&&!this.blind}
  get playing(){return this.controls&&this.me?.hp>0}
  get alone(){return this.state?.code==='000000'}
+ spectate(peers=[],next=false){
+   const index=peers.findIndex(p=>p.id===this.spectator)
+   const current=next&&peers.length?peers[(index+1)%peers.length]:peers[index]||peers[0]
+   const bar=$('spectate')
+   const label=current?'观战中 · '+current.name:''
+   this.spectator=current?.id??null
+   if(bar.firstElementChild.textContent!==label)bar.firstElementChild.textContent=label
+   bar.lastElementChild.hidden=peers.length<2
+   bar.hidden=!current
+ }
  reconcile(room,me){
    if(!this.playing||room.phase==='end'){
      this.local=null
@@ -129,6 +142,8 @@ export class Match {
    this.state=room
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
+   const alive=room.players.filter(livingHider)
+   if(!me.hp||this.spectator)this.spectate(!me.hp&&room.phase==='hunt'?alive:[])
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
    this.deadline=performance.now()+room.remaining
    if(prior!==room.phase&&room.phase!=='end'){
@@ -138,9 +153,9 @@ export class Match {
    }
    if(old&&prior&&old.hp>me.hp){
      this.sound('damage')
-     this.toast(me.hp?'被击中！还剩 1 点生命':'你被淘汰了，正在观战')
      $('beHit').animate([{opacity:1},{opacity:0}],620)
      if(!me.hp){this.resetInput();this.unlock();this.cancelTool()}
+     if(room.phase!=='end'&&(me.hp||this.spectator))this.toast(me.hp?'被击中！还剩 1 点生命':'你被淘汰了，正在观战')
    }
    for(const s of room.shots){
      if(s.seq<=this.lastShot)continue
@@ -153,12 +168,6 @@ export class Match {
        $('hit').animate([{opacity:1,transform:'translate(-50%,0)'},{opacity:0,transform:'translate(-50%,-20px)'}],690)
        $('cross').animate([{color:'#ff3333',scale:1.6},{color:'#fff',scale:1}],300)
      }
-   }
-   const alive=room.players.filter(p=>p.role==='hider'&&p.hp>0)
-   if(!me.hp){
-     const current=alive.find(p=>p.id===this.spectator)||alive[0]
-     this.spectator=current?.id
-     if(current)$('spectate').firstElementChild.textContent='观战中 · '+current.name
    }
    const key=[room.phase,me.hp,alive.length,this.alone,this.hunter,room.players.length].join('-')
    if(this.hudKey!==key){
@@ -173,7 +182,6 @@ export class Match {
      $('blind').hidden=!this.blind
      if(this.blind)$('blind').innerHTML='<div class="waitCard">'+I('Crosshair')+'<h2>你是猎手</h2><p>火柴人正在躲藏，倒计时结束后出发</p><span class="row">'+I('Target')+'同一目标命中两枪即可淘汰</span></div>'
      $('toolbar').hidden=this.hunter||!me.hp
-     $('spectate').hidden=!!me.hp
      $('cross').hidden=!this.hunter||this.blind
      $('skip').hidden=!(this.alone&&room.phase==='hide')
      $('hud').classList.toggle('inactive',!me.hp||this.blind)
@@ -183,7 +191,11 @@ export class Match {
    if(this.lastSkin!==me.shape+me.color){
      if(this.lastSkin&&!this.hunter)this.sound('change')
      this.lastSkin=me.shape+me.color
-     document.querySelectorAll('[data-action="shape"]').forEach(b=>b.classList.toggle('selected',+b.dataset.value===me.shape))
+     document.querySelectorAll('[data-action="shape"]').forEach(b=>{
+       const selected=+b.dataset.value===me.shape
+       b.classList.toggle('selected',selected)
+       b.setAttribute('aria-pressed',String(selected))
+     })
      $('colorBtn').style.setProperty('--chosen',me.color)
      if(document.activeElement!==$('custom'))$('custom').value=me.color
    }
@@ -199,8 +211,8 @@ export class Match {
  }
  action(name,v){
    if(name==='next'){
-     const peers=this.state.players.filter(p=>p.role==='hider'&&p.hp)
-     if(peers.length)this.spectator=peers[(peers.findIndex(p=>p.id===this.spectator)+1)%peers.length].id
+     if(this.controls&&this.spectator)this.spectate(this.state.players.filter(livingHider),true)
+     return
    }
    if(!this.playing)return
    switch(name){
@@ -237,15 +249,31 @@ export class Match {
    this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.55:-1.22,this.hunter?1.55:.72)
  }
  bind(){
-   $('spectate').innerHTML='<span></span><button data-action="next" class="row">切换'+I('ChevronRight')+'</button>'
+   $('spectate').innerHTML='<span aria-live="polite"></span><button data-action="next" class="row">切换'+I('ChevronRight')+'</button>'
+   // The timer switches between one and two rows and changes size with the viewport.
+   const timer=$('time').parentElement
+   const noticeLayout=()=>{
+     const {bottom}=timer.getBoundingClientRect()
+     if(!bottom)return
+     const skip=$('skip')
+     const reserve=skip.hidden?0:innerWidth-skip.getBoundingClientRect().left+8
+     const style=$('notice').style
+     style.setProperty('--hud-bottom',Math.ceil(bottom)+'px')
+     style.setProperty('--hud-space',Math.floor(innerWidth-2*reserve)+'px')
+   }
+   if(window.ResizeObserver){
+     const observer=new ResizeObserver(noticeLayout)
+     for(const el of [timer,$('hud'),$('skip')])observer.observe(el)
+   }
    $('custom').addEventListener('change',e=>this.action('color',e.target.value))
    document.addEventListener('pointerlockchange',()=>{this.hints();this.firing=false})
-   window.addEventListener('resize',()=>this.view?.resize())
+   window.addEventListener('resize',()=>{this.view?.resize();noticeLayout()})
    window.addEventListener('blur',()=>this.resetInput())
    document.addEventListener('visibilitychange',()=>{if(document.hidden)this.resetInput()})
    window.addEventListener('keyup',e=>keys.delete(e.code))
    window.addEventListener('keydown',e=>{
      if(!this.controls||e.altKey||e.metaKey||e.ctrlKey)return
+     if(e.target.tagName==='INPUT'||(e.code==='Space'&&e.target.tagName==='BUTTON'))return
      keys.add(e.code)
      if(['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault()
      if(e.repeat||!this.playing)return

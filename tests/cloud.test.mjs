@@ -54,7 +54,7 @@ test('cloud: movement, lock, sequential shots, idempotent retry, rematch and cle
  const s=await sync(a,1,[{type:'start'}],100)
  const [hunter,hider]=s.state.players.find(p=>p.id===a.state.id).role==='hunter'?[a,b]:[b,a]
  let seq=2
- for(let t=200;t<120100;t+=18000){
+ for(let t=200;t<120100;t+=10000){
    await sync(hider,seq,[],t)
    await sync(hunter,seq++,[],t)
  }
@@ -70,9 +70,46 @@ test('cloud: movement, lock, sequential shots, idempotent retry, rematch and cle
  assert.equal(again.state.phase,'hunt')
  const win=await sync(hunter,++seq,shoot,120600)
  assert.equal(win.state.winner,'hunter')
+ assert.equal(win.state.endReason,'')
  assert.equal((await sync(a,++seq,[{type:'lobby'}],120700)).state.phase,'lobby')
  for(const p of [a,b])await call({type:'leave',code,token:p.token},120800)
  assert.equal(sql.prepare('SELECT count(*) AS n FROM rooms').get().n,0)
+})
+test('cloud: lost hunter times out in play, takeover and end reason survive compaction until rematch',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const a=await call({type:'create',name:'甲'}),{code}=a.state
+ const b=await call({type:'join',code,name:'乙'})
+ const sync=(client,at,commands=[])=>call({type:'sync',code,token:client.token,seq:at+1,commands},at)
+ const {state}=await sync(a,0,[{type:'start'}])
+ const [hunter,hider]=state.players.find(p=>p.id===a.state.id).role==='hunter'?[a,b]:[b,a]
+ assert.equal((await sync(hider,14999)).state.phase,'hide')
+ const end=(await sync(hider,15001)).state
+ assert.equal(end.phase,'end')
+ assert.equal(end.winner,'hider')
+ assert.equal(end.endReason,'disconnect')
+ assert.equal(end.host,hider.state.id)
+ assert.equal(end.players.length,1)
+ assert.ok((await sync(hunter,16000)).error)
+ assert.equal((await sync(hider,16500)).state.endReason,'disconnect')
+ assert.equal((await sync(hider,17000,[{type:'lobby'}])).state.endReason,'')
+ await call({type:'join',code,name:'丙'},17500)
+ const next=(await sync(hider,18000,[{type:'start'}])).state
+ assert.equal(next.phase,'hide')
+ assert.equal(next.endReason,'')
+})
+test('cloud: lobby keeps the longer invitation grace period and transfers ownership on timeout',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'房主'}),{code}=host.state
+ const guest=await call({type:'join',code,name:'朋友'})
+ const poll=at=>call({type:'sync',code,token:guest.token,seq:at,commands:[]},at)
+ assert.equal((await poll(34999)).state.host,host.state.id)
+ const {state}=await poll(35001)
+ assert.equal(state.host,guest.state.id)
+ assert.equal(state.phase,'lobby')
+ assert.equal(state.players.length,1)
+ assert.equal(state.endReason,'')
 })
 test('cloud: checkpoints can finish out of order while clients issue simultaneous commands',async()=>{
  const {call,db,ctx}=simulate()
