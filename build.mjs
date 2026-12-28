@@ -2,7 +2,7 @@ import {build} from 'esbuild'
 import {readFile,writeFile} from 'node:fs/promises'
 await build({entryPoints:['public/main.mjs'],bundle:true,minify:true,format:'iife',target:'es2020',outfile:'public/play.js',legalComments:'eof'})
 const template=await readFile('public/index.html','utf8')
-await writeFile('index.html',template.replace('<head>','<head>\n  <base href="public/">'))
+await writeFile('index.html',template.replace('<head>','<head>\n  <base href="./public/">'))
 
 if(process.argv.includes('--portable')){
   const {mkdir}=await import('node:fs/promises')

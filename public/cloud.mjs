@@ -1,7 +1,14 @@
 // The session token lives only in this instance. Only a room number goes in links.
-const endpoint='/api/room'
+// Pages serves the browser build from a project subdirectory. Keep invitations
+// on that project, but use the same room service as the original public site.
+export const pagesRoot=typeof location!=='undefined'
+  && location.origin==='https://sagihello.github.io'
+  && /^\/DuoMaoMao\/(?:public\/)?(?:index\.html)?$/.test(location.pathname)
+  ? location.origin+'/DuoMaoMao/' : ''
+const endpoint=pagesRoot?'https://duomaomao-3d.rosyflour256.chatgpt.site/api/room':'/api/room'
 const options=payload=>({
   method:'POST', headers:{'Content-Type':'application/json'},
+  ...(pagesRoot?{credentials:'omit',redirect:'error'}:{}),
   body:JSON.stringify(payload),cache:'no-store',referrerPolicy:'no-referrer'
 })
 const active=state=>state.phase==='hide'||state.phase==='hunt'

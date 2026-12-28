@@ -141,11 +141,32 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   return {token:result.token,state:room.game.snapshot(result.id,room.at),warning:result.warning}
 }
 
+// An Origin contains only scheme, host and port, never a Pages project path.
+const pagesOrigin='https://sagihello.github.io'
+const siteOrigin='https://duomaomao-3d.rosyflour256.chatgpt.site'
 export async function endpoint(request,env,ctx){
-  const reply=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}})
+  const origin=request.headers.get('origin')
+  const pages=origin===pagesOrigin
+  const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Vary':'Origin'}
+  const reply=(value,status=200)=>Response.json(value,{status,headers})
+  if(!pages&&(request.headers.get('sec-fetch-site')==='cross-site'||
+     (origin!==null&&origin!==siteOrigin&&origin!==new URL(request.url).origin))){
+    return reply({error:'请从游戏页面发起请求'},403)
+  }
+  if(pages)headers['Access-Control-Allow-Origin']=pagesOrigin
+  if(request.method==='OPTIONS'&&pages){
+    const method=request.headers.get('access-control-request-method')
+    const fields=request.headers.get('access-control-request-headers')||''
+    if(method!=='POST'||(fields&&fields.trim().toLowerCase()!=='content-type')){
+      return reply({error:'请使用游戏客户端'},403)
+    }
+    return new Response(null,{status:204,headers:{
+      ...headers,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'Content-Type',
+      'Access-Control-Max-Age':'3600','Vary':'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'
+    }})
+  }
   if(request.method!=='POST')return reply({error:'请使用游戏客户端'},405)
-  if(request.headers.get('sec-fetch-site')==='cross-site')return reply({error:'请从游戏页面发起请求'},403)
-  if(!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return reply({error:'消息格式不正确'},415)
+  if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return reply({error:'消息格式不正确'},415)
   if(Number(request.headers.get('content-length'))>4096)return reply({error:'数据过长'},413)
   let data
   try{

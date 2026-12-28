@@ -2,14 +2,16 @@ import {Game} from './engine.mjs'
 import {maps} from './world.mjs'
 import {icon as I} from './icons.mjs'
 import {Match} from './match.mjs'
-import {CloudRoom} from './cloud.mjs'
+import {CloudRoom,pagesRoot} from './cloud.mjs'
 
 const $=id=>document.getElementById(id)
 const safe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const local=location.protocol==='file:'
 const origin=local?'http://localhost:3000':location.origin
+if(pagesRoot)window.DUO_PUBLIC=true
 const online=!!window.DUO_PUBLIC
 let room,solo,ws,cloud,connecting=false,modal='',network=origin
+const invitation=code=>(pagesRoot||network+'/')+'?room='+code
 let noticeTimer,audio,enabled=true,selectedMap='home'
 let nickname='玩家'+Math.floor(1000+Math.random()*9000)
 try{
@@ -162,7 +164,9 @@ function connect(code){
    cloud=new CloudRoom(state=>{
      if(connecting){
        loading(false)
-       try{history.replaceState(null,'','/?room='+state.code)}catch{}
+       // Keep the document path intact so direct public/index.html loads keep
+       // resolving their relative assets when the lobby opens.
+       try{history.replaceState(null,'',location.pathname+'?room='+state.code)}catch{}
      }
      receive(state)
    },toast,message=>{
@@ -272,7 +276,7 @@ const actions={
  leave:stop, start:()=>send({type:'start'}),back:()=>send({type:'lobby'}),
  more:()=>send({type:'setup',bots:room.bots+1}),less:()=>send({type:'setup',bots:room.bots-1}),
  role:v=>send({type:'setup',role:v}), map:v=>{selectedMap=v;send({type:'setup',map:v})},
- copy:()=>copy(room.code,'已复制房间号'),invite:()=>copy(network+'/?room='+room.code,'邀请链接已复制'),
+ copy:()=>copy(room.code,'已复制房间号'),invite:()=>copy(invitation(room.code),'邀请链接已复制'),
  skip:()=>send({type:'skip'}),
  sound:()=>{
    enabled=!enabled
