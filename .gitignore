@@ -7,3 +7,12 @@ release/
 .sites-public/
 dist/
 .openai/hosting.json
+
+# Local Android signing identity and build outputs
+.android-signing/
+*.keystore
+*.jks
+*.p12
+*.apk
+*.idsig
+android/local.properties

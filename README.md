@@ -2,9 +2,18 @@
 
 2–8 人的 3D 捉迷藏游戏。支持电脑浏览器和触屏，使用 WebGL 绘制场景。
 
-**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
+**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[下载 Android 安装包](https://github.com/SagiHello/DuoMaoMao/releases/download/android-v1.0.0/DuoMaoMao-1.0.0.apk)　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
 
 ![躲猫猫游戏菜单](docs/menu.jpg)
+
+## 安卓安装
+
+使用 Android 8.0 或更高版本，在手机上打开 [Android 1.0.0 发布页](https://github.com/SagiHello/DuoMaoMao/releases/tag/android-v1.0.0)，下载并打开 `DuoMaoMao-1.0.0.apk`。如果系统要求授权，只允许本次用来打开安装包的浏览器或文件管理器安装应用。安装后可以撤回该权限。
+
+- 游戏内置场景、模型和人机练习，安装后可离线练习。3D 画面需要支持 WebGL 的 Android System WebView，请保持其为较新版本。
+- 联机时安卓玩家和网页玩家使用同一个房间服务。若邀请链接仍在浏览器中打开，也可以在 App 的「加入房间」里输入六位房间号。
+- 支持横竖屏和系统返回键。游戏中按返回键可收起取色工具或打开游戏菜单，退出对局时会请求确认。
+- [构建与签名说明](android/README.md)
 
 ## 公网联机
 

@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "build:apk": "node android/build.mjs"
   },
   "dependencies": {
     "three": "0.160.0",
