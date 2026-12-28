@@ -7,8 +7,10 @@
   <meta name="theme-color" content="#076fe8">
   <title>躲猫猫 · 3D 多人捉迷藏</title>
   <link rel="icon" href="assets/avatar.svg" type="image/svg+xml">
-  <link rel="preload" href="assets/cover.png" as="image">
-  <link rel="stylesheet" href="style.css">
+  <link rel="preload" href="play.js" as="script">
+  <link rel="preload" href="../cloud/web/cover.webp" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
+  <style>html:not(.cover-fallback) #backdrop{background-image:url(../cloud/web/cover.webp)}</style>
+  <link rel="stylesheet" href="style.css" onerror="this.onerror=null;this.href='style.css?retry=1'">
 </head>
 <body>
   <div id="backdrop"></div>
@@ -23,7 +25,7 @@
       </div>
     </header>
     <section class="mainmenu">
-      <h1><img src="assets/title.png" alt="躲猫猫" draggable="false"></h1>
+      <h1><img src="../cloud/web/title.webp" onerror="this.onerror=null;this.src='assets/title.png'" alt="躲猫猫" draggable="false"></h1>
       <div class="subtitle"><span></span><i data-icon="Users"></i>2–8 人联机<span></span></div>
       <nav aria-label="主菜单">
         <button class="push gold" data-action="create"><i data-icon="Plus"></i>创建房间<i data-icon="ChevronRight"></i></button>
@@ -55,6 +57,26 @@
   </main>
   <section id="dialog" class="centered" hidden></section>
   <div id="notice" role="status" hidden></div>
-  <script src="play.js"></script>
+  <script>
+    function retryGame(){
+      const notice=document.getElementById('notice')
+      notice.textContent='正在重新加载游戏…'
+      notice.hidden=false
+      const retry=document.createElement('script')
+      retry.onload=()=>{notice.hidden=true}
+      retry.onerror=()=>{
+        const button=document.createElement('button')
+        button.textContent='游戏加载失败，点击重试'
+        button.style.pointerEvents='auto'
+        button.style.color='inherit'
+        button.onclick=()=>location.reload()
+        notice.replaceChildren(button)
+        button.focus()
+      }
+      retry.src='play.js?retry=1'
+      document.body.appendChild(retry)
+    }
+  </script>
+  <script src="play.js" onerror="retryGame()"></script>
 </body>
 </html>

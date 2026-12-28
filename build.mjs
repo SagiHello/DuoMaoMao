@@ -2,7 +2,36 @@ import {build} from 'esbuild'
 import {readFile,writeFile} from 'node:fs/promises'
 await build({entryPoints:['public/main.mjs'],bundle:true,minify:true,format:'iife',target:'es2020',outfile:'public/play.js',legalComments:'eof'})
 const template=await readFile('public/index.html','utf8')
-await writeFile('index.html',template.replace('<head>','<head>\n  <base href="./public/">'))
+// The project root serves GitHub Pages and opens directly from disk. Prefer
+// the smaller menu artwork on Pages, with local PNGs as a fallback.
+const entry=template.replace('<head>','<head>\n  <base href="./public/">')
+  .replace('<link rel="preload" href="assets/cover.png" as="image">',`<link rel="preload" href="play.js" as="script">
+  <link rel="preload" href="../cloud/web/cover.webp" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
+  <style>html:not(.cover-fallback) #backdrop{background-image:url(../cloud/web/cover.webp)}</style>`)
+  .replace('src="assets/title.png"',`src="../cloud/web/title.webp" onerror="this.onerror=null;this.src='assets/title.png'"`)
+  .replace('href="style.css"',`href="style.css" onerror="this.onerror=null;this.href='style.css?retry=1'"`)
+  .replace('<script src="play.js"></script>',`<script>
+    function retryGame(){
+      const notice=document.getElementById('notice')
+      notice.textContent='正在重新加载游戏…'
+      notice.hidden=false
+      const retry=document.createElement('script')
+      retry.onload=()=>{notice.hidden=true}
+      retry.onerror=()=>{
+        const button=document.createElement('button')
+        button.textContent='游戏加载失败，点击重试'
+        button.style.pointerEvents='auto'
+        button.style.color='inherit'
+        button.onclick=()=>location.reload()
+        notice.replaceChildren(button)
+        button.focus()
+      }
+      retry.src='play.js?retry=1'
+      document.body.appendChild(retry)
+    }
+  </script>
+  <script src="play.js" onerror="retryGame()"></script>`)
+await writeFile('index.html',entry)
 
 if(process.argv.includes('--portable')){
   const {mkdir}=await import('node:fs/promises')
