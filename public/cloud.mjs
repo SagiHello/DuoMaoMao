@@ -127,15 +127,20 @@ export class CloudRoom {
     this.schedule(Math.max(0,delay-(performance.now()-started)))
   }
 
-  close(){
+  close(unloading=false){
     if(this.closed)return
     this.closed=true
     clearTimeout(this.timer)
     this.request?.abort()
     document.removeEventListener('visibilitychange',this.visibility)
-    if(this.session){
-      fetch(endpoint,{...options({type:'leave',...this.session}),keepalive:true}).catch(()=>{})
-      this.session=null
+    if(!this.session)return
+    const request=options({type:'leave',...this.session})
+    this.session=null
+    // Queue the leave before the browser tears down the tab. A string body
+    // is text/plain. Use the usual keepalive path if the queue is full.
+    if(unloading&&pagesRoot){
+      try{if(navigator.sendBeacon?.(endpoint,request.body))return}catch{}
     }
+    fetch(endpoint,{...request,keepalive:true}).catch(()=>{})
   }
 }

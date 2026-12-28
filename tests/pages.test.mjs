@@ -127,3 +127,31 @@ test('Pages: closing a tab sends a single preflight-free keepalive request',asyn
   assert.match(req.headers.get('content-type'),/^text\/plain/)
   assert.deepEqual(await req.json(),{type:'leave',...session})
 })
+
+test('Pages: pagehide uses a text beacon once and falls back only if not queued',async t=>{
+  const saved=['location','document','navigator'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)])
+  t.after(()=>{for(const [k,d] of saved){
+    if(d)Object.defineProperty(globalThis,k,d)
+    else delete globalThis[k]
+  }})
+  globalThis.location=new URL(pages+'/DuoMaoMao/')
+  globalThis.document=new EventTarget()
+  const {CloudRoom}=await import('../public/cloud.mjs?pages-teardown')
+  const fallback=[]
+  t.mock.method(globalThis,'fetch',async (endpoint,options)=>fallback.push(new Request(endpoint,options)))
+  const beacons=[]
+  const session={token:'d'.repeat(32),code:'123456'}
+  for(const accepted of [true,false]){
+    const value={sendBeacon(endpoint,body){beacons.push([endpoint,JSON.parse(body)]);return accepted}}
+    Object.defineProperty(globalThis,'navigator',{configurable:true,value})
+    const room=new CloudRoom()
+    room.session=session
+    room.close(true)
+    room.close(true)
+    assert.equal(fallback.length,accepted?0:1)
+  }
+  assert.equal(beacons.length,2)
+  for(const beacon of beacons)assert.deepEqual(beacon,[url,{type:'leave',...session}])
+  assert.equal(fallback[0].keepalive,true)
+  assert.deepEqual(await fallback[0].json(),{type:'leave',...session})
+})

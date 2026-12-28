@@ -98,6 +98,23 @@ test('cloud: lost hunter times out in play, takeover and end reason survive comp
  assert.equal(next.phase,'hide')
  assert.equal(next.endReason,'')
 })
+test('cloud: warn after five seconds without leaking tokens, and recover before timeout',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const a=await call({type:'create',name:'甲'}),{code}=a.state
+ const b=await call({type:'join',code,name:'乙'})
+ const sync=(player,at,commands=[])=>call({type:'sync',code,token:player.token,seq:at+1,commands},at)
+ await sync(a,0,[{type:'start'}])
+ assert.equal((await sync(a,4999)).state.waitingFor,undefined)
+ const warning=(await sync(a,5000)).state
+ assert.deepEqual(warning.waitingFor,[b.state.id])
+ assert.equal(JSON.stringify(warning).includes(b.token),false)
+ await sync(b,9000)
+ const resumed=(await sync(a,9100)).state
+ assert.equal(resumed.waitingFor,undefined)
+ assert.equal(resumed.phase,'hide')
+ assert.equal(resumed.players.length,2)
+})
 test('cloud: lobby keeps the longer invitation grace period and transfers ownership on timeout',async t=>{
  const {call,sql}=simulate()
  t.after(()=>sql.close())

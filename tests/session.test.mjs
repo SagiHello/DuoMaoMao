@@ -28,3 +28,12 @@ test('room notices exclude bots and show departures and new host together',()=>{
   assert.match(outcomeText({winner:'hunter',endReason:'leave'}),/火柴人已离开对局/)
   assert.match(outcomeText({winner:'hunter'}),/淘汰/)
 })
+
+test('connection warning appears only once per interruption and clears on recovery',()=>{
+  const ok={phase:'hide',players:[{id:'b',name:'小美'}]}
+  const slow={...ok,waitingFor:['b']}
+  assert.match(memberNotice(ok,slow),/小美 连接不稳定/)
+  assert.equal(memberNotice(slow,slow),'')
+  assert.match(memberNotice(slow,ok),/已恢复/)
+  assert.equal(memberNotice(slow,{...ok,phase:'end'}),'')
+})

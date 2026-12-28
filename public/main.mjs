@@ -215,12 +215,16 @@ function loading(on){
    delete button.dataset.idle
  }
 }
-function disconnectCloud(){
- cloud.close()
+function disconnectCloud(unloading=false){
+ cloud.close(unloading)
  cloud=null
  if(connecting)loading(false)
 }
-if(online)window.addEventListener('pagehide',()=>{if(cloud)stop()})
+if(online)window.addEventListener('pagehide',()=>{
+ if(!cloud)return
+ disconnectCloud(true)
+ stop()
+})
 function connect(code){
  if(connecting)return
  const entry=code?{type:'join',name:nickname,code}:{type:'create',name:nickname,map:selectedMap}

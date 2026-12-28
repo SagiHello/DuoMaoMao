@@ -32,6 +32,16 @@ export function memberNotice(prev,next){
       if(host)notices.push((host.id===next.id?'你':host.name+' ')+'已成为新房主')
     }
   }
+  if(!notices.length&&(next.phase==='hunt'||next.phase==='hide')){
+    const waiting=next.waitingFor||[]
+    const previous=prev.waitingFor||[]
+    const lost=next.players.filter(p=>waiting.includes(p.id)&&!previous.includes(p.id))
+    if(lost.length){
+      const who=lost.length===1?lost[0].name:lost.length+' 名玩家'
+      return who+' 连接不稳定，正在等待重连'
+    }
+    if(previous.length&&!waiting.length)return '其他玩家的连接已恢复'
+  }
   return notices.join('，')
 }
 

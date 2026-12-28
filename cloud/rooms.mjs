@@ -3,7 +3,7 @@
 // in different regions never have to share process memory or an open socket.
 import { Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
 
-const TTL=120000, ACTIVE_ABSENCE=15000, LOBBY_ABSENCE=35000
+const TTL=120000, WARN_AFTER=5000, ACTIVE_ABSENCE=15000, LOBBY_ABSENCE=35000
 const rand=()=>crypto.getRandomValues(new Uint32Array(1))[0]
 const uuid=()=>crypto.randomUUID()
 const unique=()=>uuid().replaceAll('-','')
@@ -141,7 +141,14 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
     ctx.waitUntil(compact(db,room,row))
   }
   if(result.error||result.left)return result
-  return {token:result.token,state:room.game.snapshot(result.id,room.at),warning:result.warning}
+  const state=room.game.snapshot(result.id,room.at)
+  if(active(room.game)){
+    // Do not reveal heartbeat timestamps, session tokens or hidden game data.
+    // A short outage can still recover before the actual disconnect deadline.
+    const waiting=Object.values(room.members).filter(m=>m.id!==result.id&&room.at-m.seen>=WARN_AFTER)
+    if(waiting.length)state.waitingFor=waiting.map(m=>m.id)
+  }
+  return {token:result.token,state,warning:result.warning}
 }
 
 // An Origin contains only scheme, host and port, never a Pages project path.
