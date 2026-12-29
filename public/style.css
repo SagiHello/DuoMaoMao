@@ -308,6 +308,10 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
 }
 @media(max-width:550px) and (pointer:fine),(max-width:550px) and (pointer:none){
  #toolbar{bottom:calc(64px + env(safe-area-inset-bottom))}
+ /* Stack the actions above the actual hint rows, including when they wrap. */
+ #hud.placing{display:flex;flex-direction:column-reverse;align-items:center;gap:12px}
+ #hud.placing #hints,#hud.placing .placeActions{position:static;transform:none}
+ #hud.placing #hints{margin-bottom:calc(1em + env(safe-area-inset-bottom))}
 }
 @media(pointer:coarse) and (max-width:550px){
  /* 12px inset, two rows, 21px of frame and gap, then 12px clearance. */
