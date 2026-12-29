@@ -350,7 +350,7 @@ export class Game {
   }
   get humans() { return [...this.players.values()].filter(p=>!p.bot); }
   get bots() { return this.players.size-this.humans.length; }
-  get chatId() { return this.chat.at(-1)?.id??0; }
+  get chatId() { return Math.max(this.chatSerial??0,this.chat.at(-1)?.id??0); }
   join(id,name) {
     if (this.phase!=='lobby') return '本局已开始，请等房主返回大厅';
     if (this.players.has(id)) return '你已在房间中';
@@ -370,6 +370,7 @@ export class Game {
     if (!this.humans.length) {
       this.players.clear();
       this.chat=[];
+      this.chatSerial=0;
       this.reset();
     } else this.checkWin(reason);
   }
@@ -575,6 +576,9 @@ function playerView(p) {
 // The level's deterministic node order lets us omit the entire cyclic graph.
 export function packGame(game) {
   const {nodes,boxes,walk,colors,players,shots,...state}=game;
+  // An older server can discard channel history while rewriting a room.
+  // Preserve the high-water mark so new messages still advance client cursors.
+  state.chatSerial=game.chatId;
   if (nodes) {
     // A lobby can select a different map before start() replaces its old graph.
     for (const [map,data] of levels) if (data.nodes===nodes) state.levelMap=map;

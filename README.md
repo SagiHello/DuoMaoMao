@@ -2,13 +2,13 @@
 
 2–8 人的 3D 捉迷藏游戏。支持电脑浏览器和触屏，使用 WebGL 绘制场景。
 
-**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[下载 Android 安装包](https://github.com/SagiHello/DuoMaoMao/releases/download/android-v1.2.0/DuoMaoMao-1.2.0.apk)　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
+**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[下载 Android 安装包](https://github.com/SagiHello/DuoMaoMao/releases/download/android-v1.2.1/DuoMaoMao-1.2.1.apk)　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
 
 ![躲猫猫游戏菜单](docs/menu.jpg)
 
 ## 安卓安装
 
-使用 Android 8.0 或更高版本，在手机上打开 [Android 1.2.0 发布页](https://github.com/SagiHello/DuoMaoMao/releases/tag/android-v1.2.0)，下载并打开 `DuoMaoMao-1.2.0.apk`。如果系统要求授权，只允许本次用来打开安装包的浏览器或文件管理器安装应用。安装后可以撤回该权限。
+使用 Android 8.0 或更高版本，在手机上打开 [Android 1.2.1 发布页](https://github.com/SagiHello/DuoMaoMao/releases/tag/android-v1.2.1)，下载并打开 `DuoMaoMao-1.2.1.apk`。如果系统要求授权，只允许本次用来打开安装包的浏览器或文件管理器安装应用。安装后可以撤回该权限。
 
 - 游戏内置场景、模型和人机练习，安装后可离线练习。3D 画面需要支持 WebGL 的 Android System WebView，请保持其为较新版本。
 - 联机时安卓玩家和网页玩家使用同一个房间服务。若邀请链接仍在浏览器中打开，也可以在 App 的「加入房间」里输入六位房间号。
@@ -29,7 +29,7 @@
 - **切换频道**　大厅里全房间可见。开局后，存活玩家可在聊天面板顶部切换「全体」和「同阵营」。前者发给双方所有存活玩家，后者只发给存活队友。两个频道分别保留草稿和未读提示。每条最多 80 个字符，每个频道最多显示最近 30 条。
 - **淘汰频道**　被淘汰后自动进入「淘汰频道」，只能和其他已淘汰玩家互发消息，无法向存活玩家报点。结算时仍按本局身份分频道，返回大厅或再开一局后清空本局的阵营和淘汰聊天。
 - **同阵营观战**　被淘汰后自动跟随存活队友的视角。按 Q / E 或点观战栏两侧的按钮切换，拖动可临时自由观察。队友离开或被淘汰时会自动换人，只剩一名队友时隐藏切换按钮，没有存活队友时结束观战。
-- **更新客户端**　联机前请所有玩家刷新网页或覆盖安装 Android 1.2.0。旧版应用内置的火柴人大小和造型与新版不同，也不支持切换聊天频道。
+- **更新客户端**　联机前请所有玩家刷新网页或覆盖安装 Android 1.2.1。1.1.0 及更早版本内置的火柴人大小和造型与新版不同，也不支持切换聊天频道。
 
 ## 本地启动与离线练习
 

@@ -399,7 +399,7 @@ document.addEventListener('keydown',e=>{
  }
 })
 const code=new URLSearchParams(location.search).get('room')
-if(/^\d{6}$/.test(code))join(code)
+if(!roomCodeError(code))join(code)
 function loop(t){
  requestAnimationFrame(loop)
  if(solo&&['hide','hunt'].includes(solo.phase)){

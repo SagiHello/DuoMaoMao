@@ -12,7 +12,7 @@ test('practice settings preserve only valid map, role and computer count',()=>{
 
 test('room number validation matches the six-digit public server format',()=>{
   assert.equal(roomCodeError(''),'请输入房间号')
-  for(const code of ['000000','234','1234567','1a3456'])assert.match(roomCodeError(code),/6 位/)
+  for(const code of ['000000','012345','099999','234','1234567','1a3456'])assert.match(roomCodeError(code),/6 位/)
   for(const code of ['100000','999999'])assert.equal(roomCodeError(code),'')
 })
 

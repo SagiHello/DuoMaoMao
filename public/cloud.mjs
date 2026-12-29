@@ -16,6 +16,7 @@ const options=payload=>({
   body:JSON.stringify(payload),cache:'no-store',referrerPolicy:'no-referrer'
 })
 const active=state=>state.phase==='hide'||state.phase==='hunt'
+const transition=cmd=>cmd.type==='start'||cmd.type==='lobby'
 const cadence=state=>{
   if(!active(state)||document.hidden)return 1500
   if(state.phase==='hide'&&state.players.find(p=>p.id===state.id)?.role==='hunter'){
@@ -48,6 +49,10 @@ export class CloudRoom {
       this.input={...msg,jump:!!(msg.jump||this.input?.jump)}
       this.inputAt=performance.now()
     }else{
+      // Start, rematch and return are mutually exclusive. Hold the first
+      // choice through queueing, the request and any retries of that packet.
+      if(transition(msg)&&(this.transitionPending||active(this.state)||
+         (msg.type==='lobby'&&this.state.phase!=='end')))return
       // Only the latest unsent bot count matters. Keep map changes and
       // commands already in flight separate so they retain their ordering.
       const last=this.commands[this.commands.length-1]
@@ -57,6 +62,7 @@ export class CloudRoom {
         return
       }
       if(this.commands.length>=20)return this.notify('网络较慢，请稍后再试')
+      if(transition(msg))this.transitionPending=true
       this.commands.push(msg)
       if(msg.type==='chat'||!active(this.state))this.schedule(0)
     }
@@ -118,6 +124,9 @@ export class CloudRoom {
     if(this.closed)return
     if(data.error)return this.failed(data.error)
     this.busy=false
+    // A rejected action also gets an acknowledgement. Allow a corrected
+    // attempt, but don't release the guard for an unrelated poll.
+    if(packet.commands?.some(transition))this.transitionPending=false
     const next=data.state
     if(!sync)this.session={code:next.code,token:data.token}
     if(next.chat?.length)this.chatAfter=next.chat.at(-1).id

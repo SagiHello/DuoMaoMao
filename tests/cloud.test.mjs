@@ -150,6 +150,21 @@ test('cloud: team messages stay private after retries, polling and checkpoint co
  for(const u of [c,enemy])assert.ok(!JSON.stringify(await sync(u,3,3000)).includes('淘汰后发言'))
 })
 
+test('cloud: chat cursors keep advancing if a legacy server drops the scoped log',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'甲'}),{code}=host.state
+ const post=(seq,chatAfter)=>call({type:'sync',token:host.token,code,seq,chatAfter,chatVersion:2,
+   commands:[{type:'chat',text:'消息'+seq,channel:'all'}]},seq*1000)
+ const first=(await post(1,0)).state.chat[0]
+ const saved=JSON.parse(sql.prepare('SELECT snapshot FROM rooms WHERE code=?').get(code).snapshot)
+ delete saved.messages
+ saved.game.chat=[]
+ sql.prepare('UPDATE rooms SET snapshot=? WHERE code=?').run(JSON.stringify(saved),code)
+ const next=(await post(2,first.id)).state.chat
+ assert.deepEqual(next.map(m=>[m.id,m.text]),[[first.id+1,'消息2']])
+})
+
 test('cloud: 8 people, no credentials leak, synchronized role allocation and map, no early shot',async()=>{
  const {call}=simulate()
  const host=await call({type:'create',name:'房主',map:'gallery'})
