@@ -1,6 +1,8 @@
 import * as T from 'three'
 import {detailBoxes} from './surfaces.mjs'
-import {sceneRay,nearby,size,fits} from './space.mjs'
+import {roundedBoxIndices} from './hulls.mjs'
+import {restingPoints} from './contact.mjs'
+import {sceneRay,nearby,size,fits,bodyYaw,faceOffset} from './space.mjs'
 import {SPREAD,pellets} from './shotgun.mjs'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
@@ -56,7 +58,7 @@ function buildRoom(scene,map){
     let key=o.type+'_'+(o.shell?'wall':unlit?'lit':'normal')
     if(o.type==='cyl') key+=':'+o.n+':'+(o.rb?o.rt/o.rb:'point')
     if(o.type==='ring') key+=':'+o.t/o.r
-    if(o.type==='box'&&o.r) key+=':'+Math.round(Math.min(.48,o.r/Math.min(o.w,o.h,o.d))*12)
+    if(o.type==='box'&&o.r) key+=':'+o.roundRadius
     if(!batches.has(key)) batches.set(key,[])
     batches.get(key).push(o)
   }
@@ -67,11 +69,12 @@ function buildRoom(scene,map){
     const first=batch[0],{type,n,rt,rb,t,r}=first
     let geo
     switch(type) {
-      case 'box': geo=r?new RoundedBoxGeometry(1,1,1,2,Math.min(.32,r/Math.min(first.w,first.h,first.d))):new T.BoxGeometry();break
+      case 'box': geo=r?new RoundedBoxGeometry(1,1,1,2,first.roundRadius):new T.BoxGeometry();break
       case 'cyl': geo=new T.CylinderGeometry(rt/Math.max(rt,rb),rb/Math.max(rt,rb),1,n);break
       case 'ball': geo=new T.SphereGeometry(.5,16,12);break
       case 'ring': geo=new T.TorusGeometry(1,t/r,9,32);break
     }
+    if(type==='box'&&r)geo.setIndex(roundedBoxIndices())
     const lit=first.color.startsWith('!')
     const mesh=new T.InstancedMesh(geo,lit?bright:matte,batch.length)
     batch.forEach((o,i)=>{
@@ -307,11 +310,22 @@ function blob(){
 // including the underside of a shelf. Its origin is the centre of its feet.
 function contactShadow(shadow,pos,p){
   if(!p.pin&&!p.onGround){shadow.visible=false;return}
-  const {w,h}=shapes[p.shape]||standing
+  const s=size(p),{w,h}=s
   const face=p.pin||'y+',axis=face[0],sign=face[1]==='+'?1:-1
+  shadow.material.opacity=axis==='y'?.22:.12
+  if(p.normal&&s.segments){
+    const normal=V().copy(p.normal)
+    const points=restingPoints(s,normal)
+    shadow.position.copy(pos).addScaledVector(normal,.0006)
+    for(const point of points)shadow.position.addScaledVector(point,1/points.length)
+    shadow.quaternion.setFromUnitVectors(V(0,0,1),normal)
+    const width=axis==='y'?w:Math.min(w,.05)
+    shadow.scale.set(width, width*.8,1)
+    return
+  }
   shadow.position.copy(pos)
   shadow.position.y+=h/2
-  shadow.position[axis]-=sign*((axis==='y'?h:w)/2-.001)
+  shadow.position[axis]=pos[axis]+faceOffset(s,face)+sign*.001
   if(axis==='y')shadow.rotation.set(-sign*half,0,0)
   else shadow.rotation.set(0,axis==='x'?sign*half:sign<0?pi:0,0)
   shadow.scale.set(w*1.25,axis==='y'?w:Math.min(h,w*1.7),1)
@@ -383,7 +397,7 @@ export class View {
     this.effects=[]
     this.lastShot=0
     this.firstGun.userData.age=1
-    this.targetId=null
+    this.showGrab(null)
   }
   setup(map) {
     this.clear()
@@ -408,9 +422,19 @@ export class View {
     this.camera.updateProjectionMatrix()
     this.projectSpread()
   }
-  // Only the visible local miniature can start a drag. A few extra samples
-  // make thin limbs and gaps between them easier to grab on a touch screen.
+  // When a shelf or wall leaves no room behind us, the unobstructed view
+  // takes priority. Provide a second grab target only for that close view.
+  showGrab(id){
+    if(this.grabId===id)return
+    this.grabId=id
+    const handle=globalThis.document?.getElementById('nearGrab')
+    if(handle)handle.hidden=id==null
+  }
   grabs(id,x,y,touch){
+    if(id===this.grabId){
+      const rect=document.getElementById('nearGrab')?.getBoundingClientRect?.()
+      return !!rect&&x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom
+    }
     const model=this.actors.get(id)?.model
     if(!model?.visible)return false
     const caster=new T.Raycaster(),point=new T.Vector2()
@@ -424,8 +448,7 @@ export class View {
     return false
   }
   flightCamera(flight){
-    // Grabbing the figure keeps the exact third-person viewpoint, including
-    // any camera lift used to avoid a nearby wall.
+    // Direct placement keeps the exact viewpoint from the start of the drag.
     if(flight.direct)return
     this.camera.position.copy(flight.eye)
     this.camera.rotation.set(flight.pitch,flight.yaw,0,'YXZ')
@@ -478,13 +501,10 @@ export class View {
     }
     this.ghost.visible=true
     this.ghost.position.set(at.x,at.y,at.z)
-    this.ghost.rotation.y=me.yaw
-    // The marker sits under the pointer at the contact point. The model
-    // keeps the full clearance offset, including on walls and ceilings.
-    const s=size(me),axis=at.pin[0]
-    mark.position.copy(this.ghost.position)
-    mark.position.y+=s.h/2
-    mark.position[axis]-=(at.pin[1]==='+'?1:-1)*(axis==='y'?s.h:s.w)/2
+    this.ghost.rotation.y=at.bodyYaw??bodyYaw(me)
+    // Keep the marker under the pointer even when the pose shifts a little
+    // sideways to balance on a narrow edge.
+    mark.position.copy(ray.eye).addScaledVector(ray.dir,sceneRay(this.boxes,ray.eye,ray.dir))
   }
   sample(x,y){
     const picker=new T.Raycaster()
@@ -529,7 +549,7 @@ export class View {
     model.position.copy(pos)
     if(hunter)shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
     else if(shadow.visible)contactShadow(shadow,pos,p)
-    model.rotation.y=yaw??p.yaw
+    model.rotation.y=hunter?(yaw??p.yaw):bodyYaw(p)
     if(hunter){
       const {rig,weapon}=model.userData
       const kick=cycleGun(weapon,delta)
@@ -543,7 +563,7 @@ export class View {
     }
     if(p.shape<0){
       if(p.moving)actor.phase+=delta*(hunter?11:18)
-      const stride=!p.onGround?.65:p.moving?Math.sin(actor.phase):0
+      const stride=p.pin?0:!p.onGround?.65:p.moving?Math.sin(actor.phase):0
       for(const {pivot,arm,side} of model.userData.limbs) {
         if(arm&&hunter)continue
         pivot.rotation.x=stride*(arm?-side:side)*(hunter?.58:arm?.32:.33)
@@ -613,7 +633,8 @@ export class View {
     const first=me.role==='hunter',blind=first&&state.phase==='hide'
     const cloud=window.DUO_PUBLIC&&state.code!=='000000'
     const camera=this.camera
-    const height=size(me).h
+    const {h:height,w:width}=size(me)
+    let closeView=false
     for(const s of state.shots)if(s.seq>this.lastShot){
       const weapon=first&&s.id===me.id?this.firstGun:this.actors.get(s.id)?.model.userData.weapon
       if(weapon)weapon.userData.age=0
@@ -640,34 +661,24 @@ export class View {
       camera.position.copy(this.focus);camera.position.y+=1.48
       camera.rotation.set(pitch,yaw,0,'YXZ')
     } else {
-      // Lift the camera toward an overhead view when a wall crowds the player.
-      // Every candidate is clipped against the same solids used for movement.
+      // Orbit without steering the body, or overriding the requested pitch
+      // when the camera meets a wall. Only shorten the viewing distance.
       const center=this.focus.clone();center.y+=height*.57
-      const tilt=clamp(pitch,-1.4,1.4)
-      const dir=V(),boxes=nearby(this.boxes,center.x,center.z)
-      const clip=angle=>{
-        dir.set(Math.sin(yaw)*Math.cos(angle),-Math.sin(angle),Math.cos(yaw)*Math.cos(angle))
-        return Math.min(.49,sceneRay(boxes,center,dir))
+      const tilt=clamp(pitch,-half,half),c=Math.cos(tilt)
+      const dir=V(Math.sin(yaw)*c,-Math.sin(tilt),Math.cos(yaw)*c)
+      const boxes=nearby(this.boxes,center.x,center.z)
+      // Protect all four near-plane corners, including on wide phone screens.
+      const margin=camera.near*Math.hypot(1,Math.hypot(1,camera.aspect)/camera.projectionMatrix.elements[5])+.0004
+      const dist=clamp(sceneRay(boxes,center,dir,null,margin),0,.48)
+      camera.position.copy(center).addScaledVector(dir,dist)
+      camera.rotation.set(tilt,yaw,0,'YXZ')
+      if(dist<Math.max(height*1.18,width)){
+        const actor=this.actors.get(me.id)
+        actor.model.visible=actor.shadow.visible=false
+        closeView=state.id===me.id&&me.hp>0&&!document.pointerLockElement
       }
-      const straight=clip(tilt)
-      let aim=tilt
-      if(straight<.23){
-        let best=straight
-        for(const limit of [-1.53,1.53])for(let i=1;i<=5;i++){
-          const a=T.MathUtils.lerp(tilt,limit,i/5)
-          const score=clip(a)-i*.018
-          if(score>best){best=score;aim=a}
-          if(best>.39)break
-        }
-      }
-      if(this.targetId!==me.id){this.targetId=me.id;this.cameraLift=aim-tilt}
-      this.cameraLift=T.MathUtils.lerp(this.cameraLift,aim-tilt,1-Math.exp(-dt*15))
-      const angle=clamp(tilt+this.cameraLift,-1.54,1.54)
-      const dist=clip(angle)
-      camera.position.copy(center).addScaledVector(dir,Math.max(.001,dist-.009))
-      camera.rotation.set(angle+.055,yaw,0,'YXZ')
-      if(dist<.07)this.actors.get(me.id).model.visible=false
     }
+    this.showGrab(closeView?me.id:null)
     if(first&&!blind){
       const kick=cycleGun(this.firstGun,dt),scope=camera.zoom>1
       const bounce=me.moving?.008*Math.cos(11*t):.002*Math.sin(t*1.8)

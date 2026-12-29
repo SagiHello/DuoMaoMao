@@ -20,6 +20,7 @@ function axes({rx=0,ry=0,rz=0}){
 function addObject(boxes,o){
   const [u,v,w]=axes(o)
   const color=(o.color||o.bg).replace(/^!/,'')
+  const precise=(o.type!=='box'&&o.type!=='label')||o.r||o.rx||o.ry||o.rz
   // Convert a local box given by its centre and half-extents to a world
   // AABB. Clamp to the room: the floor, walls and ceiling are separate.
   function add(x,y,z,a,b,c,pad=0){
@@ -28,7 +29,7 @@ function addObject(boxes,o){
     const X=o.x+center(0),Y=o.y+center(1),Z=o.z+center(2)
     const W=half(0),H=half(1),D=half(2)
     const x0=max(-10,X-W),x1=min(10,X+W),y0=max(0,Y-H),y1=min(5,Y+H),z0=max(-8,Z-D),z1=min(8,Z+D)
-    if(x1>x0&&y1>y0&&z1>z0)boxes.push({x0,x1,y0,y1,z0,z1,color})
+    if(x1>x0&&y1>y0&&z1>z0)boxes.push({x0,x1,y0,y1,z0,z1,color,object:precise?o:undefined})
   }
 
   // A long diagonal member (easel leg, brace, plant stem) needs several

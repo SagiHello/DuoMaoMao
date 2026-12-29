@@ -1,4 +1,4 @@
-import {EPS,playerRay,sceneRay,size} from './space.mjs'
+import {EPS,bodyYaw,playerRay,sceneRay,size} from './space.mjs'
 
 // The same half-angle defines the HUD, pellet pattern and damage cone.
 export const SPREAD=Math.tan(6.5*Math.PI/180)
@@ -57,7 +57,7 @@ function corridor(boxes,o,p,body){
 // and limb centres and tips against the cone, in the pose's actual heading.
 // A grazing sphere is checked along the nearest generator of the cone.
 function visiblePart(p,o,d,boxes,targets){
-  const body=size(p),c=Math.cos(p.yaw),s=Math.sin(p.yaw)
+  const body=size(p),yaw=bodyYaw(p),c=Math.cos(yaw),s=Math.sin(yaw)
   const dx=p.x-o.x,dy=p.y-o.y,dz=p.z-o.z
   let obstacles
   for(const {a,b,r} of body.parts){

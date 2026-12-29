@@ -17,6 +17,15 @@ const options=payload=>({
 })
 const active=state=>state.phase==='hide'||state.phase==='hunt'
 const transition=cmd=>cmd.type==='start'||cmd.type==='lobby'
+// Placement clears the server's held controls. A previously sent packet
+// (including a retry from an older client) can have input before placement.
+function heldInput(commands=[]){
+  for(let i=commands.length-1;i>=0;i--){
+    const cmd=commands[i]
+    if(cmd.type==='place')return null
+    if(cmd.type==='input')return cmd
+  }
+}
 const encoder=new TextEncoder()
 const bytes=value=>encoder.encode(JSON.stringify(value)).byteLength
 function wireCommand(cmd){
@@ -72,6 +81,9 @@ export class CloudRoom {
       }
       if(this.commands.length>=20)return this.notify('网络较慢，请稍后再试')
       if(transition(msg))this.transitionPending=true
+      // A jump pressed before the drop must never get merged into a new
+      // movement sample from after the drop.
+      if(msg.type==='place')this.input=null
       this.commands.push(msg)
       if(msg.type==='chat'||!active(this.state))this.schedule(0)
     }
@@ -85,23 +97,26 @@ export class CloudRoom {
 
   sync(){
     const now=performance.now()
-    let input=this.input
-    this.input=null
+    let input=this.input??null
     if(input&&now-this.inputAt>250)input=null
-    if(!input&&(this.lastInput?.forward||this.lastInput?.right)){
-      // Opening the menu or switching tabs stops the frame loop producing input.
-      input={...this.lastInput,jump:false,forward:0,right:0}
+    // Preserve normal input priority, but never overtake a queued placement.
+    // If a backlog keeps the drop waiting, stop the previous walk immediately.
+    let beforeInput=this.commands.reduce((n,cmd,i)=>cmd.type==='place'?i+1:n,0)
+    if((!input||beforeInput)&&(this.lastInput?.forward||this.lastInput?.right)){
+      this.commands.unshift({...this.lastInput,jump:false,forward:0,right:0})
+      beforeInput++
     }
     const paintAck={}
     for(const p of this.state.players??[])if(p.paint&&p.paintRev)paintAck[p.id]=p.paintRev
     const commands=[]
     const packet={type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,chatVersion:CHAT_VERSION,paintAck,commands}
-    if(this.commands.some(c=>c.type==='skin'&&c.paint!==undefined))packet.round=this.state.round
+    if(this.commands.some(c=>c.type==='place'||(c.type==='skin'&&c.paint!==undefined)))packet.round=this.state.round
     // Measure the actual UTF-8 payload, including private chat field names,
     // commas and the session envelope. Leave the unsent suffix in order.
     let budget=4096-bytes(packet)
     while((input||this.commands.length)&&commands.length<10){
-      const cmd=wireCommand(input||this.commands[0])
+      const takeInput=input&&beforeInput===0
+      const cmd=wireCommand(takeInput?input:this.commands[0])
       const cost=bytes(cmd)+(commands.length?1:0)
       if(cost>budget){
         if(commands.some(c=>c.type!=='input'))break
@@ -113,10 +128,16 @@ export class CloudRoom {
         commands.push(cmd)
         budget-=cost
       }
-      if(input)input=null
-      else this.commands.shift()
+      if(takeInput)input=null
+      else{
+        this.commands.shift()
+        if(beforeInput)beforeInput--
+      }
     }
-    this.lastInput=commands[0]?.type==='input'?commands[0]:null
+    // A full packet may end just before or just after the placement. Retain
+    // its following input so the next frame can still update axes and angles.
+    this.input=input
+    this.lastInput=heldInput(commands)??null
     this.exchange(packet,now)
   }
 
@@ -168,15 +189,21 @@ export class CloudRoom {
     // messages that it cannot display. Refill from our join floor on return.
     if(next.chatVersion!==CHAT_VERSION)this.chatAfter=0
     else if(next.chat?.length)this.chatAfter=next.chat.at(-1).id
-    if(packet.commands?.[0]?.type==='input'){
-      next.localInputAt=sentAt
-      next.localInput=packet.commands[0]
-    }
+    const input=heldInput(packet.commands)
     // A reconnect can skip the result screen entirely. Discard the previous
     // round's pending movement and actions even if the rematch is active.
     if(prev&&active(prev)&&(!active(next)||prev.round!==next.round)){
       this.lastInput=this.input=null
       this.commands=this.commands.filter(cmd=>cmd.type==='chat')
+    }else if(input!==undefined){
+      // A retry can return a newer snapshot of an already executed batch.
+      // Never simulate the retry delay again, or jump a second time after
+      // landing. A still-attached player has yet to take the release step.
+      next.localInputAt=attempt?started:sentAt
+      if(input){
+        const mayHaveJumped=attempt&&input.jump&&!next.players?.some(p=>p.id===next.id&&p.pin)
+        next.localInput=mayHaveJumped?{...input,jump:false}:input
+      }
     }
     this.state=next
     this.receive(next)

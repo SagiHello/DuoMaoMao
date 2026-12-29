@@ -202,6 +202,9 @@ footer{position:absolute;left:var(--frame);bottom:var(--frame)}
 #world.blocked{cursor:not-allowed}
 #world.sample{cursor:crosshair}
 #hud{pointer-events:none;color:white;font-size:1.04em;--off:1.46em}
+#nearGrab{position:absolute;top:60%;left:50%;transform:translate(-50%,-50%);min-height:44px;gap:6px;padding:4px 12px 4px 5px;font-size:13px;border-color:#74f5d4;border-radius:24px;color:#eafff8;background:#082340db}
+#nearGrab img{width:32px;height:32px;border-radius:50%}
+#hud:is(.inactive,.placing) #nearGrab{display:none}
 #hud button,#hud input,#hud label,#pad{pointer-events:auto;touch-action:none}
 #hud .round{color:var(--ink)}
 #hud .hudRole,#hud .hudTimer,#hud .hudRight{position:absolute;top:calc(var(--off) + env(safe-area-inset-top));z-index:2}

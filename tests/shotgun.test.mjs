@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Game,HIDE_MS,SHOT_MS,packGame,unpackGame,withEventSeed} from '../public/engine.mjs'
 import {SPREAD,pellets,scatter} from '../public/shotgun.mjs'
-import {headCenter,playerRay,sceneRay,X,Y,Z} from '../public/space.mjs'
+import {bodyYaw,headCenter,playerRay,sceneRay,X,Y,Z} from '../public/space.mjs'
+import {shapes,standing} from '../public/poses.mjs'
 import {detailBoxes} from '../public/surfaces.mjs'
 import {aim} from './aim.mjs'
 
@@ -96,6 +97,60 @@ test('the exposed head or limb of a partly hidden pose can be hit off-centre',()
   game.boxes[0].y1=.25
   game.command(hunter.id,{type:'shoot',yaw:0,pitch},SHOT_MS)
   assert.equal(target.hp,1)
+})
+
+test('free look leaves every joint and bot head target aligned with the physical pose',()=>{
+  for(const [index,pose] of [standing,...shapes].entries()){
+    const angle=index===0?0:index*.737-2.01
+    const legacy={shape:index-1,role:'hider',x:.2,y:1.23,z:-.52,yaw:angle}
+    assert.equal(bodyYaw(legacy),angle)
+    assert.equal(bodyYaw({...legacy,bodyYaw:null}),angle)
+    const c=Math.cos(angle),s=Math.sin(angle)
+    const world=([x,y,z])=>({x:legacy.x+c*x+s*z,y:legacy.y+y,z:legacy.z-s*x+c*z})
+    const head=world(pose.parts[0].a)
+    const origin={x:-.9,y:2.05,z:1.3}
+    const probes=pose.parts.map(({a,b})=>{
+      const p=world(a.map((v,j)=>(v+b[j])/2))
+      const x=p.x-origin.x,y=p.y-origin.y,z=p.z-origin.z,n=Math.hypot(x,y,z)
+      const d={x:x/n,y:y/n,z:z/n},distance=playerRay(legacy,origin,d)
+      assert.ok(distance<n)
+      return {d,distance}
+    })
+    for(let i=-12;i<=12;i++){
+      const p={...legacy,bodyYaw:angle,yaw:i*Math.PI/6}
+      assert.equal(bodyYaw(p),angle)
+      assert.deepEqual(headCenter(p),head)
+      for(const {d,distance} of probes)assert.equal(playerRay(p,origin,d),distance)
+    }
+  }
+})
+
+test('a wall slit exposes the same off-axis head throughout a full camera turn',()=>{
+  const target={id:'fixed',role:'hider',hp:2,shape:3,pin:'z+',x:.26,y:0,z:0,bodyYaw:0,yaw:0}
+  const shot={seq:7,x:0,y:1.48,z:4,yaw:0,pitch:0,bodyYaw:Math.PI}
+  target.y=shot.y-shapes[target.shape].parts[0].a[1]
+  const head=headCenter(target)
+  const x=head.x*(shot.z-.13)/(shot.z-head.z)
+  const board={x0:-1,x1:1,y0:0,y1:3,z0:.13,z1:.132}
+  const slit=[{...board,x1:x-.002},{...board,x0:x+.002}]
+  // Only the supplemental cone probes can reach this pose. The four-
+  // millimetre gap makes an accidental rotation of those probes observable.
+  assert.ok(pellets(shot).every(d=>playerRay(target,shot,d)===Infinity))
+  const fire=(p,boxes,yaw=shot.yaw)=>{
+    const event={...shot,yaw}
+    scatter(event,boxes,[p])
+    return event
+  }
+  const expected=fire(target,slit)
+  assert.deepEqual(expected.hits,[target.id])
+  for(let i=0;i<=36;i++){
+    target.yaw=i*Math.PI/18
+    assert.deepEqual(fire(target,slit),expected)
+    assert.deepEqual(fire(target,[board]).hits,[])
+    assert.deepEqual(fire(target,slit,Math.PI).hits,[])
+  }
+  // Moving the body itself, unlike looking around, must move the hitbox.
+  assert.deepEqual(fire({...target,bodyYaw:Math.PI/2},slit).hits,[])
 })
 
 test('the cone is circular for all headings, including straight up and down',()=>{

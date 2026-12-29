@@ -146,7 +146,9 @@ function packet(data,now){
         break
       case 'place': {
         const vector=v=>v&&[v.x,v.y,v.z].every(Number.isFinite)?{x:v.x,y:v.y,z:v.z}:null
-        event.commands.push({type:'place',eye:vector(cmd.eye),dir:vector(cmd.dir)})
+        // A delayed drag can span the countdown, but never a rematch.
+        const round=data.round!==undefined&&cmd.round!==undefined&&data.round!==cmd.round?-1:cmd.round??data.round
+        event.commands.push({type:'place',eye:vector(cmd.eye),dir:vector(cmd.dir),yaw:cmd.yaw,round})
         break
       }
       case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color,paint:cmd.paint,round:data.round});break

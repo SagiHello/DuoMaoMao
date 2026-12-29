@@ -4,6 +4,7 @@ import {readPaint} from './paint.mjs'
 import {Flight} from './flight.mjs'
 import {View} from './render.mjs'
 import {shapes} from './world.mjs'
+import {releasePoint} from './space.mjs'
 import {SHOT_MS,predictPlayer} from './engine.mjs'
 
 const $=id=>document.getElementById(id)
@@ -59,6 +60,7 @@ export class Match {
    keys.clear()
    this.stick={x:0,z:0}
    this.drag=null
+   this.placedAt=null
    this.jump=false
    this.lift=0
    this.firing=false
@@ -132,7 +134,12 @@ export class Match {
  get blind(){return this.hunter&&this.state?.phase==='hide'}
  get controls(){return this.active&&!this.paused&&!this.blind&&!this.studio?.active}
  get playing(){return this.controls&&this.me?.hp>0}
- get canPlace(){return this.playing&&this.me.role==='hider'&&this.state?.phase==='hide'&&performance.now()<this.deadline}
+ get placementAvailable(){
+   const phase=this.state?.phase
+   // A late hunt snapshot must not break a drag at the end of the hiding timer.
+   return (phase==='hide'||(phase==='hunt'&&performance.now()<this.deadline))&&livingHider(this.me)
+ }
+ get canPlace(){return this.controls&&this.placementAvailable}
  get alone(){return this.state?.code==='000000'}
  get spectator(){return this.watching?.id??null}
  get teammates(){
@@ -181,29 +188,30 @@ export class Match {
  receive(room){
    if(!this.active)return
    const old=this.me,prior=this.state?.phase
+   const newRound=this.state&&this.state.round!==room.round
    this.state=room
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
-   if((this.flight||this.drag?.place)&&(room.phase!=='hide'||!livingHider(me)))this.cancelTool()
+   this.deadline=performance.now()+room.remaining
+   if((this.flight||this.drag?.place)&&(newRound||!this.canPlace))this.cancelTool()
    if(this.flight?.selection&&old&&(old.shape!==me.shape||old.color!==me.color||old.paint!==me.paint)){
      this.flight.choose(this.flight.selection,me,this.drag?.place&&this.drag.moved)
    }
    const alive=room.players.filter(livingHider)
    if(!me.hp||this.spectator)this.spectate(this.teammates)
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
-   this.deadline=performance.now()+room.remaining
    if(this.placedAt){
      const {x,y,z,pin,until}=this.placedAt
-     if(prior!==room.phase||performance.now()>until)this.placedAt=null
+     if(newRound||!this.placementAvailable||performance.now()>until)this.placedAt=null
      else if(me.pin===pin&&Math.hypot(me.x-x,me.y-y,me.z-z)<.001){
        this.placedAt=null
-       if(this.playing&&!this.flight)this.toast('已摆放 · 移动可离开',1200)
+       if(this.playing&&!this.flight)this.toast('已贴合 · 拖空白环视，跳跃脱离',1800)
      }
    }
-   if(prior!==room.phase&&room.phase!=='end'){
+   if(prior!==room.phase&&(room.phase==='hide'||room.phase==='hunt')){
      this.sound('start')
      if(this.hunter)this.pitch=-.065
-     if(!this.blind)this.toast(room.phase==='hide'?'拖动自己，松手藏好 · 点「摆放」可飞到高处':this.hunter?'霰弹枪能同时击中圈内多个目标，按住可连发':'猎手出动了，小心！',2600)
+     if(!this.blind&&!this.flight)this.toast(room.phase==='hide'?'拖动自己，松手藏好 · 点「摆放」可飞到高处':this.hunter?'霰弹枪能同时击中圈内多个目标，按住可连发':'猎手出动了，仍可拖动自己或点「摆放」换位置',2600)
    }
    if(old&&prior&&old.hp>me.hp){
      this.sound('damage')
@@ -225,7 +233,7 @@ export class Match {
        $('cross').animate([{color:'#ff4348'},{color:'#ffdb3b',offset:.6},{color:'#fff'}],325)
      }
    }
-   const key=[room.phase,me.hp,alive.length,this.alone,this.hunter,room.players.length].join('-')
+   const key=[room.phase,me.hp,me.pin,alive.length,this.alone,this.hunter,room.players.length].join('-')
    if(this.hudKey!==key){
      this.hudKey=key
      $('roleName').innerHTML=this.hunter?I('Crosshair')+' 猎手':I('Box')+' 火柴人'
@@ -238,7 +246,7 @@ export class Match {
      $('blind').hidden=!this.blind
      if(this.blind)$('blind').innerHTML='<div class="waitCard">'+I('Crosshair')+'<h2>你是猎手</h2><p>火柴人正在躲藏，倒计时结束后出发</p><span class="row">'+I('Target')+'霰弹枪一枪可命中多人，同一目标两枪淘汰</span></div>'
      $('toolbar').hidden=this.hunter||!me.hp
-     $('place').hidden=this.hunter||!me.hp||room.phase!=='hide'
+     $('place').hidden=!this.placementAvailable
      $('scope').hidden=!this.hunter||!me.hp||room.phase!=='hunt'
      $('cross').hidden=!this.hunter||this.blind
      $('skip').hidden=!(this.alone&&room.phase==='hide')
@@ -267,8 +275,8 @@ export class Match {
    $('hints').innerHTML=!this.me.hp||this.blind?'':(this.flight?[
      ['WASD','移动镜头'],['空格 / Shift','升降'],['左键','拖放'],['右键','转向'],['Esc','取消']
    ]:[
-     ['WASD','移动'],['空格','跳跃'],[locked?'Esc':'拖动',locked?'释放鼠标':'转向'],
-     ...(locked?[]:this.canPlace?[['拖动自己','摆放'],['点空处','锁定视角']]:[['点击','锁定视角']]),
+     ['WASD','移动'],['空格',this.me.pin?'脱离':'跳跃'],[locked?'Esc':'拖动',locked?'释放鼠标':this.hunter?'转向':'360° 环视'],
+     ...(locked?[]:this.placementAvailable?[['拖动自己','摆放'],['点空处','锁定视角']]:[['点击','锁定视角']]),
      ...(this.hunter?[['左键 / F','霰弹射击']]:[['1–8','姿势'],['0','站立'],['C','取色绘画']])
    ]).map(([key,action])=>'<span><kbd>'+key+'</kbd>'+action+'</span>').join('')
  }
@@ -278,7 +286,6 @@ export class Match {
    this.cancelTool()
    this.resetInput()
    this.drag=drag
-   this.placedAt=null
    this.send({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
    this.flight=new Flight(this.view,this.state,this.me,this.yaw,!!drag)
    $('notice').hidden=true
@@ -301,7 +308,7 @@ export class Match {
        this.yaw=facing
        this.pitch=tilt
        this.placedAt={...at,until:performance.now()+2000}
-       this.send({type:'place',...ray})
+       this.send({type:'place',...ray,round:this.state.round})
      }else if(name==='cancelPlace'||name==='place')this.cancelTool()
      return
    }
@@ -340,8 +347,10 @@ export class Match {
      this.flight.pitch=clamp(this.flight.pitch-dy*k,-1.565,1.565)
      return
    }
-   this.yaw-=dx*k
-   this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.565:-1.4,this.hunter?1.565:1.4)
+   const turn=this.hunter?k:isTouch?Math.max(.0062,Math.PI/Math.max(320,globalThis.innerWidth||1000)):.004
+   const limit=this.hunter?1.565:Math.PI/2
+   this.yaw=(this.yaw-dx*turn)%(2*Math.PI)
+   this.pitch=clamp(this.pitch-dy*turn,-limit,limit)
  }
  cancelDrag(id){
    const d=this.drag
@@ -429,7 +438,7 @@ export class Match {
    }
    document.addEventListener('pointerlockchange',()=>{this.cancelDrag();this.hints();this.firing=false})
    window.addEventListener('resize',()=>{this.cancelDrag();this.view?.resize();noticeLayout()})
-   const unfocus=()=>{this.cancelDrag();this.resetInput()}
+   const unfocus=()=>{if(this.flight)this.cancelTool();else this.resetInput()}
    window.addEventListener('blur',unfocus)
    document.addEventListener('visibilitychange',()=>{if(document.hidden)unfocus()})
    window.addEventListener('keyup',e=>keys.delete(e.code))
@@ -518,11 +527,13 @@ export class Match {
    this.lastT=t
    if(this.local)advance(this.local,performance.now())
    const seconds=Math.max(0,Math.ceil((this.deadline-performance.now())/1000))
+   if(seconds===0&&this.state.phase==='hunt'&&(this.flight||this.drag?.place))this.cancelTool()
    const timer=two(Math.floor(seconds/60))+':'+two(seconds%60)
    if(this.studio?.active)this.studio.clock(timer,this.state.phase)
    if($('time').textContent!==timer){
      $('time').textContent=timer
      $('time').classList.toggle('urgent',seconds<11)
+     $('place').hidden=!this.placementAvailable
    }
    if(this.controls){
      const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
@@ -541,7 +552,11 @@ export class Match {
        this.lastInput=t
        const msg={type:'input',yaw:this.yaw,pitch:this.pitch,jump:this.jump,
          forward:axis('KeyW','KeyS')+this.stick.z,right:axis('KeyD','KeyA')+this.stick.x}
-       if(this.jump&&(this.local?.player??this.me).onGround)this.sound('jump')
+       if(this.jump){
+         const p=this.local?.player??this.me
+         if(p.pin&&this.view.boxes&&!releasePoint(this.view.boxes,p))this.toast('这里太窄，拖动小人或点「摆放」换位',1800)
+         else if(p.onGround)this.sound('jump')
+       }
        if(this.local&&this.local.at<this.local.until){
          this.pending.push({at:this.local.at,input:msg})
          this.local.input={...msg}

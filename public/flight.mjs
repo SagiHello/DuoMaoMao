@@ -20,8 +20,12 @@ export class Flight {
     const dir={...axis[k]}
     dir[k]=Math.sign(delta)
     const boxes=Math.abs(delta)<.48?nearby(this.boxes,this.eye.x,this.eye.z):this.boxes
-    const space=sceneRay(boxes,this.eye,dir)
-    this.eye[k]+=dir[k]*Math.min(Math.abs(delta),Math.max(0,space-.014))
+    // The near plane also has width. A ray down the centre alone can skim
+    // the edge of a rug or a shelf closely enough for the camera to clip.
+    const padded=sceneRay(boxes,this.eye,dir,null,.012)
+    // Initialising from inside the safety margin must still allow escape.
+    const space=padded>0?padded-.002:sceneRay(boxes,this.eye,dir)-.014
+    this.eye[k]+=dir[k]*Math.min(Math.abs(delta),Math.max(0,space))
   }
   move(right,forward,vertical,dt){
     if(!right&&!forward&&!vertical)return
@@ -33,13 +37,15 @@ export class Flight {
     this.slide('y',vertical*f)
   }
   choose(ray,me,dragging=false){
-    this.selection=ray
+    const heading=ray?.yaw??this.yaw
+    this.selection=ray&&{...ray,yaw:heading}
     this.changed=false
-    const at=this.at=ray&&placement(this.map,me,ray.eye,ray.dir)
-    this.ray=at?ray:null
+    const at=this.at=ray&&placement(this.map,me,ray.eye,ray.dir,heading)
+    this.ray=at?{...ray,yaw:at.bodyYaw}:null
     this.facing=({'x+':Math.PI/2,'x-':-Math.PI/2,'z+':0,'z-':Math.PI})[at?.pin]??this.yaw
+    if(at?.normal&&at.pin[0]!=='y')this.facing=Math.atan2(at.normal.x,at.normal.z)
     this.tilt=at?.pin==='y-'?.65:-.365
-    this.view.preview(at,ray&&{...me,yaw:this.facing},ray)
+    this.view.preview(at,ray&&{...me,...at},ray)
     const status=!ray?'guide':!at?'invalid':dragging?'drag':'selected'
     if(status===this.status)return
     this.status=status

@@ -54,6 +54,15 @@ export function world(map){
   const label=(text,x,y,z,w,h,fg,bg='transparent',ry=0)=>objects.push({type:'label',text,x,y,z,w,h,fg,bg,ry})
   const random=()=> (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
   builders[map]({box,cyl,ball,ring,plant,shell,label,solid,random})
+  // Rounded boxes in one instanced batch all use the first mesh's radius.
+  // Record that radius once so the server and the renderer see the same edge.
+  const radii=new Map()
+  for(const o of objects)if(o.type==='box'&&o.r){
+    const ratio=o.r/Math.min(o.w,o.h,o.d)
+    const key=(o.shell?'wall':o.color.startsWith('!')?'lit':'normal')+Math.round(Math.min(.48,ratio)*12)
+    if(!radii.has(key))radii.set(key,Math.min(.32,ratio))
+    o.roundRadius=radii.get(key)
+  }
   const data={solids,objects}
   cache.set(map,data)
   return data

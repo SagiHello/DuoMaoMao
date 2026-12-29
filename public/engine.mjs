@@ -1,7 +1,8 @@
 import { world, shapes, standing } from './world.mjs';
 import { detailBoxes } from './surfaces.mjs';
 import { validPaint } from './paint.mjs';
-import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement } from './space.mjs';
+import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement,releasePoint,supportFace,restoreSupport } from './space.mjs';
+import {direction,scaled} from './contact.mjs';
 import { scatter } from './shotgun.mjs';
 
 export const HIDE_MS = 120000, HUNT_MS = 180000, SHOT_MS = 500;
@@ -72,15 +73,49 @@ function player(id,name,bot=false) {
 function obstacle({x,y,z,w,h,d,color}) {
   return {x0:x-w/2,x1:x+w/2,y0:y-h/2,y1:y+h/2,z0:z-d/2,z1:z+d/2,color};
 }
+// A blocked diagonal can still move along the free axis under a shelf.
+// Return false only when the figure has reached the edge or moved away.
+function slide(p,boxes,dx,dz){
+  const ceiling=p.pin==='y-',n=p.normal||direction(p.pin)
+  const normal=n.x*dx+n.z*dz
+  if(!ceiling&&normal>EPS)return false
+  const pose=size(p)
+  const attempt=(x,z)=>{
+    const travel={x,y:ceiling?-(x*n.x+z*n.z)/n.y:0,z}
+    if(!fits(boxes,p.x,p.y,p.z,pose,travel))return 'blocked'
+    const next=scaled(p,travel,1)
+    if(!supportFace(boxes,{...p,...next},pose))return 'edge'
+    Object.assign(p,next)
+    return 'moved'
+  }
+  if(!ceiling){
+    const scale=normal/(n.x*n.x+n.z*n.z)
+    dx-=scale*n.x;dz-=scale*n.z
+  }
+  const result=attempt(dx,dz)
+  if(result==='blocked'&&ceiling&&dx&&dz){
+    if(attempt(dx,0)!=='moved')attempt(0,dz)
+  }
+  return result!=='edge'
+}
+
 // Sweep each axis separately, so even a thin shelf can stop a fast fall and
 // diagonal movement slides along furniture. A transformation uses the same bounds.
 function move(p,boxes,dx,dz,dt) {
+  if(p.role==='hider'&&p.pin){
+    p.moving=false;
+    if(!dx&&!dz&&!p.input.jump)return;
+    // Slide along walls and undersides without letting the walking animation
+    // swing limbs into the surface. Jump or move away to release.
+    if(!p.input.jump&&p.pin!=='y+'&&slide(p,boxes,dx,dz))return;
+    const point=releasePoint(boxes,p);
+    if(!point){p.input.jump=false;return;}
+    if(p.pin==='y-')p.input.jump=false;
+    Object.assign(p,point);
+    delete p.pin;delete p.normal;
+  }
   const s=size(p), rx=s.w/2, rz=s.d/2;
   if (p.role==='hider') {
-    if(p.pin){
-      if(!dx&&!dz&&!p.input.jump)return;
-      delete p.pin;
-    }
     boxes=nearby(boxes,p.x,p.z);
     // Cross small seams and rugs without snapping through a low overhang.
     if(p.onGround&&(dx||dz)&&!p.input.jump){
@@ -104,6 +139,7 @@ function move(p,boxes,dx,dz,dt) {
     if (p.z-rz>=b.z1-EPS && z-rz<b.z1) z=b.z1+rz;
   }
   p.moving=Math.abs(x-p.x)+Math.abs(z-p.z)>EPS;
+  if(p.moving&&p.role==='hider'&&!p.bot)p.bodyYaw=p.yaw;
   p.x=x; p.z=z;
   if (p.input.jump && p.onGround) p.vy=Math.sqrt(2*GRAVITY*1.15);
   p.input.jump=false;
@@ -481,14 +517,17 @@ export class Game {
       this.phase='hunt';this.deadline=now+HUNT_MS;
       return '';
     }
-    if ((this.phase!=='hide'&&this.phase!=='hunt')||!p.hp) return '';
     if (type==='place') {
-      if(this.phase!=='hide'||p.role!=='hider')return '只能在躲藏阶段摆放火柴人';
-      const point=placement(this.map,p,msg.eye,msg.dir);
+      if(this.phase!=='hide'&&this.phase!=='hunt')return '对局已结束，不能再摆放';
+      if(!p.hp||p.role!=='hider')return '只有存活的火柴人可以摆放';
+      if(msg.round!==undefined&&msg.round!==this.round)return '回合已切换，请重新摆放';
+      if(msg.yaw!==undefined&&(!Number.isFinite(msg.yaw)||Math.abs(msg.yaw)>1e7))return '无效的摆放朝向';
+      const point=placement(this.map,p,msg.eye,msg.dir,msg.yaw);
       if(!point)return '这里放不下，试试其他位置';
       Object.assign(p,point,{vy:0,onGround:true,moving:false,input:clearInput()});
       return '';
     }
+    if ((this.phase!=='hide'&&this.phase!=='hunt')||!p.hp) return '';
     if (type==='skin') {
       if (p.role!=='hider') return '只有火柴人可以变身';
       const {shape=p.shape,color=p.color,paint}=msg;
@@ -506,6 +545,7 @@ export class Game {
       if (p.role==='hunter'&&this.phase!=='hunt') return '';
       const {yaw=p.yaw,pitch=p.pitch,forward=0,right=0}=msg;
       if (![yaw,pitch,forward,right].every(Number.isFinite)) return '操作无效';
+      if(p.role==='hider')p.bodyYaw??=p.yaw;
       p.yaw=yaw%(Math.PI*2);p.pitch=clamp(pitch,-Math.PI/2,Math.PI/2);
       if (type==='input') {
         p.input={at:now,forward:clamp(forward,-1,1),right:clamp(right,-1,1),jump:p.input.jump||msg.jump===true};
@@ -599,6 +639,11 @@ export function unpackGame(checkpoint) {
   if (levelMap) Object.assign(game,level(levelMap));
   for (const record of players) {
     const {brain,input,lastShot,...p}=record;
+    if(p.pin&&p.bodyYaw===undefined&&game.boxes){
+      const restored=restoreSupport(game.boxes,p)
+      if(restored)Object.assign(p,restored)
+      else {delete p.pin;p.onGround=false}
+    }
     p.input={...input,at:input.at??-Infinity};
     p.lastShot=lastShot??-Infinity;
     if (brain) p.brain={
@@ -618,8 +663,9 @@ export function predictPlayer(p,map,input,dt) {
     at:0,forward:clamp(input.forward??0,-1,1),right:clamp(input.right??0,-1,1),
     jump:input.jump===true
   }};
+  if(p.role==='hider')prediction.bodyYaw??=p.yaw;
   step({players:[prediction],boxes:level(map).boxes,walk:level(map).walk,phase:'hunt'},dt,0);
   const {input:ignored,...next}=prediction;
-  if (!next.pin) delete p.pin;
+  if (!next.pin){delete p.pin;delete p.normal;}
   return Object.assign(p,next);
 }
