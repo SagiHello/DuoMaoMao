@@ -129,7 +129,10 @@ export class CloudRoom {
     if(packet.commands?.some(transition))this.transitionPending=false
     const next=data.state
     if(!sync)this.session={code:next.code,token:data.token}
-    if(next.chat?.length)this.chatAfter=next.chat.at(-1).id
+    // RoomChat clears the log on an incompatible server. Never acknowledge
+    // messages that it cannot display. Refill from our join floor on return.
+    if(next.chatVersion!==CHAT_VERSION)this.chatAfter=0
+    else if(next.chat?.length)this.chatAfter=next.chat.at(-1).id
     if(packet.commands?.[0]?.type==='input'){
       next.localInputAt=sentAt
       next.localInput=packet.commands[0]

@@ -83,7 +83,7 @@ test('cloud client: acknowledge delivered messages and keep pending chat through
  const before=globalThis.document
  t.after(()=>{if(before===undefined)delete globalThis.document;else globalThis.document=before})
  globalThis.document=new EventTarget()
- const next={phase:'end',chat:[{id:42,name:'某人',from:'other',text:'再来'}]}
+ const next={phase:'end',chatVersion:2,chat:[{id:42,name:'某人',from:'other',text:'再来'}]}
  const room=new CloudRoom(()=>{},assert.fail,assert.fail)
  room.state={phase:'hunt'}
  room.schedule=delay=>assert.equal(delay,0)
@@ -122,7 +122,7 @@ test('cloud: team messages stay private after retries, polling and checkpoint co
  const cmd={type:'chat',channel:'team',channelText:'仅火柴人',round:state.round,role:'hunter',audience:[enemy.state.id]}
  const posted=await sync(a,2,400,[cmd])
  const saved=JSON.parse(sql.prepare('SELECT snapshot FROM rooms WHERE code=?').get(code).snapshot)
- assert.equal(saved.game.chat,undefined,'legacy room broadcasts cannot expose private history')
+ assert.deepEqual(saved.game.chat,[{id:1,channel:'cursor'}],'legacy room broadcasts have only a cursor, no private text or metadata')
  assert.equal(saved.messages[0].text,'仅火柴人')
  await sync(a,3,450,[cmd])
  const event=JSON.parse(sql.prepare('SELECT inbox FROM rooms WHERE code=?').get(code).inbox)
@@ -163,6 +163,108 @@ test('cloud: chat cursors keep advancing if a legacy server drops the scoped log
  sql.prepare('UPDATE rooms SET snapshot=? WHERE code=?').run(JSON.stringify(saved),code)
  const next=(await post(2,first.id)).state.chat
  assert.deepEqual(next.map(m=>[m.id,m.text]),[[first.id+1,'消息2']])
+})
+
+test('cloud: a public-only worker can replay the inbox and continue a compacted conversation',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const a=await call({type:'create',name:'甲'}),{code}=a.state
+ const b=await call({type:'join',code,name:'乙'})
+ const sync=(u,seq,chatAfter,at,text)=>call({type:'sync',code,token:u.token,seq,chatAfter,chatVersion:2,
+   commands:text?[{type:'chat',channel:'all',round:0,text}]:[]},at)
+ const read=()=>sql.prepare('SELECT snapshot,inbox FROM rooms').get()
+ const save=s=>sql.prepare('UPDATE rooms SET snapshot=?,inbox=?').run(JSON.stringify(s),'')
+ const first=await sync(a,1,0,30,'第一条')
+ const {snapshot,inbox}=read()
+ const old=JSON.parse(snapshot)
+ // 1.1 replays only cmd.text, numbers from game.chat and discards messages.
+ const [{text}]=JSON.parse(inbox).commands
+ assert.equal(text,'第一条')
+ delete old.messages
+ old.game.chat=[{id:1,from:a.state.id,name:'甲',text}]
+ old.members[a.token].seq=1
+ save(old)
+ assert.deepEqual((await sync(b,1,0,300)).state.chat,first.state.chat)
+ await sync(a,2,1,1100,'第二条')
+ await sync(a,3,2,2100,'第三条')
+ const checkpoint=JSON.parse(read().snapshot)
+ const log=checkpoint.game.chat
+ assert.deepEqual(log.map(m=>m.id),[1,2,3])
+ assert.deepEqual(Object.keys(log[2]).sort(),['from','id','name','text'])
+ delete checkpoint.messages
+ log.push({id:log.at(-1).id+1,from:b.state.id,name:'乙',text:'旧服务发言'})
+ save(checkpoint)
+ for(const user of [a,b]){
+   const reply=await sync(user,4,3,2400)
+   assert.deepEqual(reply.state.chat,[{...log[3],channel:'all'}])
+ }
+ assert.equal((await sync(b,5,4,2500)).state.chat,undefined)
+ assert.equal((await sync(a,5,4,3100,'下一条')).state.chat[0].id,5)
+ const reset=JSON.parse(read().snapshot)
+ delete reset.messages
+ delete reset.game.scopedChat
+ reset.game.chat=[{id:1,name:'乙',from:b.state.id,text:'旧版重编号'}]
+ save(reset)
+ assert.deepEqual((await sync(a,6,5,3400)).state.chat.map(m=>[m.id,m.text]),[[6,'旧版重编号']])
+ assert.equal((await sync(a,7,6,3600)).state.chat,undefined)
+})
+
+test('cloud: a private tail preserves legacy numbering, membership and channel isolation',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'甲'}),{code}=host.state
+ const group=[host]
+ for(const name of ['乙','丙'])group.push(await call({type:'join',code,name}))
+ const sync=(u,at,commands=[],chatAfter=0)=>call({type:'sync',token:u.token,code,seq:at,chatVersion:2,chatAfter,commands},at)
+ const {state}=await sync(host,200,[{type:'start'}])
+ const byRole=role=>group.filter(u=>state.players.some(p=>p.id===u.state.id&&p.role===role))
+ const [a,b]=byRole('hider'),[enemy]=byRole('hunter')
+ await sync(enemy,400,[{type:'chat',channel:'all',text:'全体'}])
+ await sync(a,420,[{type:'chat',channel:'team',text:'只有队友能看'}])
+ const {snapshot,inbox}=sql.prepare('SELECT snapshot,inbox FROM rooms').get()
+ assert.equal(inbox,'','private sends are checkpointed before old workers can discard them')
+ const old=JSON.parse(snapshot)
+ const mirror=old.game.chat
+ assert.equal(mirror[0].text,'全体')
+ assert.deepEqual(mirror[1],{id:2,channel:'cursor'})
+ assert.ok(!JSON.stringify(mirror).includes('只有队友能看'))
+ mirror.push({id:mirror.at(-1).id+1,name:'甲',from:enemy.state.id,text:'继续'})
+ delete old.messages
+ sql.prepare('UPDATE rooms SET snapshot=?').run(JSON.stringify(old))
+ assert.deepEqual((await sync(b,600)).state.chat.map(m=>m.text),['全体','只有队友能看','继续'])
+ assert.deepEqual((await sync(enemy,800)).state.chat.map(m=>m.id),[1,3])
+ assert.equal((await sync(b,1000,[],3)).state.chat,undefined)
+})
+
+test('cloud: simultaneous public sends revalidate after a competing append',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const a=await call({type:'create',name:'甲'}),{code}=a.state
+ const b=await call({type:'join',code,name:'乙'})
+ const post=(u,text)=>call({type:'sync',token:u.token,code,seq:1,chatAfter:0,chatVersion:2,
+   commands:[{type:'chat',channel:'all',text}]},30)
+ await Promise.all([post(a,'一'),post(b,'二')])
+ const log=sql.prepare('SELECT inbox FROM rooms').get().inbox.trim().split('\n').map(s=>JSON.parse(s).commands[0])
+ assert.deepEqual(log.map(c=>c.text).sort(),['一','二'])
+ const {state}=await call({type:'sync',token:a.token,code,seq:2,chatAfter:0,chatVersion:2,commands:[]},300)
+ assert.deepEqual(state.chat.map(m=>m.id),[1,2])
+})
+
+test('cloud client: refill a cleared chat instead of acknowledging an incompatible response',async t=>{
+ const before=globalThis.document
+ globalThis.document=new EventTarget()
+ const room=new CloudRoom(()=>{},assert.fail,assert.fail)
+ t.after(()=>{room.close();if(before===undefined)delete globalThis.document;else globalThis.document=before})
+ room.state={phase:'lobby'}
+ room.schedule=()=>{}
+ room.chatAfter=3
+ const next={phase:'lobby',chat:[{id:4,text:'未显示'}]}
+ t.mock.method(globalThis,'fetch',async()=>Response.json({state:next}))
+ await room.exchange({type:'sync',commands:[]})
+ assert.equal(room.chatAfter,0)
+ next.chatVersion=2
+ await room.exchange({type:'sync',commands:[]})
+ assert.equal(room.chatAfter,4)
 })
 
 test('cloud: 8 people, no credentials leak, synchronized role allocation and map, no early shot',async()=>{

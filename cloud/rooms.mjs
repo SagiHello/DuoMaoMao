@@ -1,7 +1,7 @@
-// A room is an ordered, transient simulation. A single UPDATE ... RETURNING
-// appends a packet and returns the exact prefix ending in that packet. Workers
-// in different regions never have to share process memory or an open socket.
-import { Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
+// A room is an ordered, transient simulation. Ordinary polls append and
+// read their exact log prefix in one UPDATE. Chat can also compare and swap
+// a validated prefix. Workers never have to share process memory.
+import { CHAT_HISTORY, Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
 
 const TTL=120000, WARN_AFTER=5000, ACTIVE_ABSENCE=15000, LOBBY_ABSENCE=35000
 const rand=()=>crypto.getRandomValues(new Uint32Array(1))[0]
@@ -9,15 +9,47 @@ const uuid=()=>crypto.randomUUID()
 const unique=()=>uuid().replaceAll('-','')
 const missing='房间不存在或已关闭，请核对邀请链接'
 const expired='你已离开房间，请重新加入'
-// 1.1 workers copied game.chat directly to every room member. During a
-// rolling deployment they must never find scoped history in that field.
+// A 1.1 worker broadcasts game.chat verbatim and numbers from its last id.
+// Only mirror plain public entries that every current member can read.
 function serialize(room){
   const {chat,...game}=packGame(room.game)
+  const members=room.game.humans
+  const visible=[],hidden=[]
+  for(const m of chat){
+    if((m.channel??'all')==='all'&&members.every(p=>p.hp!==0&&(!m.audience||m.audience.includes(p.id)||p.chatFloor>=m.id))){
+      const {id,from,name,text}=m
+      visible.push({id,from,name,text})
+    }else hidden.push(m)
+  }
+  // An opaque cursor keeps numbering monotonic even when the last real
+  // message was private. No author, recipients, role or text travel with it.
+  if((visible.at(-1)?.id??0)<game.chatSerial)visible.push({id:game.chatSerial,channel:'cursor'})
+  if(visible.length)game.chat=visible
+  // Older compactors discard top-level messages but preserve unknown game fields.
+  game.scopedChat=hidden
   return JSON.stringify({game,messages:chat,members:room.members,at:room.at})
+}
+
+function restore(before){
+  const {scopedChat,...checkpoint}=before.game
+  const game=unpackGame(checkpoint)
+  if(before.messages)game.chat=before.messages
+  if(scopedChat?.length||game.chat.some(m=>m.channel==='cursor')){
+    // An intermediate worker can copy the projection back into messages.
+    // Merge missing entries even if the last message happened to be public.
+    const entries=new Map(scopedChat?.map(m=>[m.id,m]))
+    for(const m of game.chat)if(m.channel!=='cursor')entries.set(m.id,m)
+    game.chat=[...entries.values()].sort((a,b)=>a.id-b.id).slice(-CHAT_HISTORY)
+  }else if(!scopedChat&&!before.messages&&game.chat.length&&game.chat.at(-1).id<=game.chatSerial){
+    // Repair a pre-fix legacy rewrite that restarted at one. Do this only
+    // once, never to a mirror that already contains the original entries.
+    for(const m of game.chat)m.id+=game.chatSerial
+  }
+  return {game,members:before.members,at:before.at}
 }
 const active=g=>g.phase==='hunt'||g.phase==='hide'
 
-function advance(room,event) {
+function advance(room,event,preparePublic=false) {
   const {members,game}=room
   // Packets from different regions may arrive slightly out of wall clock order.
   const at=room.at=Math.max(room.at,event.at)
@@ -60,6 +92,12 @@ function advance(room,event) {
       const command=cmd.type==='chat'&&cmd.channelText!==undefined?{...cmd,text:cmd.channelText}:cmd
       const warning=game.command(id,command,at)
       if(warning)member.warning=warning
+      else if(preparePublic&&cmd.type==='chat'&&game.chat.at(-1).channel==='all'&&game.humans.every(p=>p.hp!==0)){
+        // Only a validated public message may be replayed as plain text.
+        // In particular, a channel-less packet from a dead player is private.
+        cmd.text=cmd.channelText
+        delete cmd.channelText
+      }
     }
   }
   return {id,warning:member.warning||undefined}
@@ -106,8 +144,7 @@ function packet(data,now){
       }
       case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
       case 'chat': {
-        // Keep the event log unreadable to legacy public-only chat handlers
-        // too. Scope and recipients are always recomputed by this worker.
+        // Default to a protected payload until the simulation authorizes it.
         const text=cmd.channelText??cmd.text
         event.commands.push({type:'chat',channelText:typeof text==='string'?text:'',
           channel:cmd.channel,round:cmd.round})
@@ -133,6 +170,50 @@ async function compact(db,room,row){
     .bind(uuid(),serialize(room),row.inbox,code,row.revision).run()
 }
 
+function replay(row){
+  const before=JSON.parse(row.snapshot)
+  const room=restore(before)
+  let result
+  if(row.inbox)for(const line of row.inbox.trimEnd().split('\n')){
+    const e=JSON.parse(line)
+    result=withEventSeed(e.seed,()=>advance(room,e))
+  }
+  return {room,result,since:before.at}
+}
+
+// Public-only workers ignore channels, deaths and round numbers. Validate
+// against the exact log prefix before giving those workers a readable event.
+// If another request wins the race, fall back to the protected append below.
+async function appendChat(db,code,event,now){
+  for(let attempt=0;attempt<3;attempt++){
+    const row=await db.prepare(`SELECT revision,snapshot,inbox FROM rooms
+      WHERE code=? AND touched>? AND length(inbox)<131072
+        AND (instr(snapshot,?)>0 OR instr(inbox,?)>0)`).bind(code,now-TTL,event.token,event.token).first()
+    if(!row)return null
+    const {room,since}=replay(row)
+    const previous=room.game.chatId
+    const candidate=structuredClone(event)
+    const result=withEventSeed(event.seed,()=>advance(room,candidate,true))
+    // Old workers cannot replay scoped text. Commit an accepted private
+    // message directly to the checkpoint, atomically consuming the prefix.
+    if(room.game.chatId>previous&&!candidate.commands.some(c=>c.type==='chat'&&c.text!==undefined)){
+      const saved=await db.prepare(`UPDATE rooms SET revision=?,snapshot=?,inbox='',touched=max(touched,?)
+        WHERE code=? AND revision=? AND inbox=? RETURNING code`)
+        .bind(uuid(),serialize(room),now,code,row.revision,row.inbox).first()
+      if(!saved)continue
+      return {room,result}
+    }
+    const text=JSON.stringify(candidate)+'\n'
+    const saved=await db.prepare(`UPDATE rooms SET inbox=inbox||?, touched=max(touched,?)
+      WHERE code=? AND revision=? AND inbox=? RETURNING code`)
+      .bind(text,now,code,row.revision,row.inbox).first()
+    if(!saved)continue
+    row.inbox+=text
+    return {row,room,since,result}
+  }
+  return null
+}
+
 export async function roomRequest(db,ctx,data,now=Date.now()){
   if(!data||typeof data!=='object')return {error:'无效的请求'}
   if(data.type==='create'||data.type==='join'){
@@ -144,20 +225,19 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   const event=packet(data,now)
   if(!event)return {error:'无效的操作，请刷新页面'}
   const text=JSON.stringify(event)+'\n'
-  const row=await db.prepare(`UPDATE rooms SET inbox=inbox||?, touched=max(touched,?)
-    WHERE code=? AND touched>? AND length(inbox)<131072
-      AND (?=1 OR instr(snapshot,?)>0 OR instr(inbox,?)>0)
-    RETURNING revision,snapshot,inbox`).bind(text,now,code,now-TTL,event.type==='join'?1:0,event.token,event.token).first()
-  if(!row)return {error:event.type==='join'?missing:expired}
-  const before=JSON.parse(row.snapshot)
-  const room={...before,game:unpackGame(before.game)}
-  if(before.messages)room.game.chat=before.messages
-  let result
-  for(const line of row.inbox.trimEnd().split('\n')){
-    const e=JSON.parse(line)
-    result=withEventSeed(e.seed,()=>advance(room,e))
+  const chat=event.commands?.some(c=>c.type==='chat')
+  let applied=chat&&await appendChat(db,code,event,now)
+  const contention=chat&&!applied
+  if(!applied){
+    const row=await db.prepare(`UPDATE rooms SET inbox=inbox||?, touched=max(touched,?)
+      WHERE code=? AND touched>? AND length(inbox)<131072
+        AND (?=1 OR instr(snapshot,?)>0 OR instr(inbox,?)>0)
+      RETURNING revision,snapshot,inbox`).bind(text,now,code,now-TTL,event.type==='join'?1:0,event.token,event.token).first()
+    if(!row)return {error:event.type==='join'?missing:expired}
+    applied={row,...replay(row)}
   }
-  if(room.at-before.at>=150||row.inbox.length>=5000||event.type!=='sync'||!room.game.humans.length){
+  const {room,result,row,since}=applied
+  if(row&&(contention||room.at-since>=150||row.inbox.length>=5000||event.type!=='sync'||!room.game.humans.length)){
     ctx.waitUntil(compact(db,room,row))
   }
   if(result.error||result.left)return result
