@@ -324,6 +324,13 @@ export class Match {
    this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.565:-1.4,this.hunter?1.565:1.4)
  }
  bind(){
+   // Keep keyboard navigation native, but a pointer-operated button must
+   // not capture the next Space intended for a jump or camera lift.
+   $('hud').addEventListener('pointerdown',e=>{
+     if(!this.active||this.paused||e.button!==0||!e.target.closest('button'))return
+     e.preventDefault()
+     canvas.focus({preventScroll:true})
+   })
    $('spectate').innerHTML='<span aria-live="polite"></span><div class="spectateControls">'+
      '<button data-action="prev" class="row" aria-label="上一位队友" aria-keyshortcuts="Q" title="上一位队友 (Q)">'+I('ChevronLeft')+'<kbd>Q</kbd></button>'+
      '<b id="spectateCount"></b>'+
@@ -333,11 +340,10 @@ export class Match {
    const noticeLayout=()=>{
      const {bottom}=timer.getBoundingClientRect()
      if(!bottom)return
-     const skip=$('skip')
-     const reserve=skip.hidden?0:innerWidth-skip.getBoundingClientRect().left+8
-     const style=$('notice').style
-     style.setProperty('--hud-bottom',Math.ceil(bottom)+'px')
-     style.setProperty('--hud-space',Math.floor(innerWidth-2*reserve)+'px')
+     const skip=$('skip').getBoundingClientRect()
+     const reserve=skip.width?innerWidth-skip.left+8:0
+     for(const el of [$('notice'),$('placeHint')])el.style.setProperty('--hud-bottom',Math.ceil(bottom)+'px')
+     $('notice').style.setProperty('--hud-space',Math.floor(innerWidth-2*reserve)+'px')
    }
    if(window.ResizeObserver){
      const observer=new ResizeObserver(noticeLayout)

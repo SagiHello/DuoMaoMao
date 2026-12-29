@@ -110,7 +110,8 @@ function dismiss(){
    main.removeAttribute('aria-hidden')
  }
  match.menu(false)
- beforeDialog?.focus({preventScroll:true})
+ const target=match.active&&room?$('world'):beforeDialog
+ target?.focus({preventScroll:true})
  beforeDialog=null
 }
 function close(){
@@ -280,12 +281,25 @@ function connect(code){
    else show('disconnected','未连上游戏服务器','<p>多人游戏需要由一台电脑运行房间服务。请在项目目录运行 <b>npm start</b>，再从 <b>http://localhost:3000</b> 打开游戏，同一网络的朋友可以通过房主发来的链接加入。</p>'+btn('practice','人机练习','mint','Gamepad2')+btn('close','返回主菜单','milk'))
  }
 }
-function end(){
- const winner=room.winner
- const won=winner===room.players.find(p=>p.id===room.id)?.role
+function end(prev){
  const host=room.id===room.host
  const scores=room.players.map(p=>'<div class="person '+p.role+'">'+I(p.role==='hunter'?'Crosshair':'Box')+'<span>'+safe(p.name)+'</span><b class="mine">'+(p.role==='hunter'?'猎手':p.hp?'存活':'淘汰')+'</b></div>').join('')
- show('end','', '<div class="award">'+I(won?'Trophy':'ShieldCheck')+'</div><h2>'+roles[winner]+'获胜</h2><p>'+outcomeText(room)+'</p><div class="roster">'+scores+'</div>'+(host?btn('start','再来一局','gold','RotateCcw'):'<p>等待房主开始下一局</p>')+'<div class="ruleActions">'+(host?btn('back',solo?'返回设置':'返回房间','milk'):'')+btn('leave','退出','milk')+'</div>','outcome')
+ const next=host?btn('start','再来一局','gold','RotateCcw'):'<p class="waiting">等待房主开始下一局</p>'
+ const back=host?btn('back',solo?'返回设置':'返回房间','milk'):''
+ if(prev?.phase==='end'){
+   // Keep the dialog, chat trigger and focused input mounted during departures.
+   dialog.querySelector('.roster').innerHTML=scores
+   if(host!==(prev.id===prev.host)){
+     dialog.querySelector('.waiting, [data-action="start"]').outerHTML=next
+     const actions=dialog.querySelector('.ruleActions')
+     if(host)actions.insertAdjacentHTML('afterbegin',back)
+     else actions.querySelector('[data-action="back"]').remove()
+   }
+   return
+ }
+ const winner=room.winner
+ const won=winner===room.players.find(p=>p.id===room.id)?.role
+ show('end','', '<div class="award">'+I(won?'Trophy':'ShieldCheck')+'</div><h2>'+roles[winner]+'获胜</h2><p>'+outcomeText(room)+'</p><div class="roster">'+scores+'</div>'+next+'<div class="ruleActions">'+back+btn('leave','退出','milk')+'</div>','outcome')
 }
 function receive(snapshot){
  const prev=room
@@ -308,7 +322,7 @@ function receive(snapshot){
       match.finish(room)
       sound(room.winner===room.players.find(p=>p.id===room.id)?.role?'win':'lose')
     }
-    if(change||room.players.length!==prev?.players.length)end()
+    if(change||room.players.length!==prev.players.length||room.host!==prev.host)end(prev)
  }else{
    if(change&&(room.phase==='hide'||!match.active)){
      screen('game')

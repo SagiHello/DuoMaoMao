@@ -216,9 +216,9 @@ footer{position:absolute;left:var(--frame);bottom:var(--frame)}
 #time{font:900 1.86em/1.15 system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.018em}
 #time.urgent{color:#ff7563}
 #phaseName{font-size:1.1em}
-#hud .green{color:#69ffe3}
-#hud .gold{color:#ffde47}
-#hud .red{color:#ff877b}
+#roleName.green,#phaseName.green{color:#69ffe3}
+#phaseName.gold{color:#ffde47}
+#roleName.red{color:#ff877b}
 #blind{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(#5ca7f837 1.1px,transparent 1.6px) 0 0/8px 8px,linear-gradient(29deg,#0a2f70 0%,#176fdb 60%,#218ee3 100%)}
 .waitCard{display:flex;flex-direction:column;align-items:center;text-align:center;gap:1.28em}
 .waitCard>.icon{width:5em;height:5em;color:#ffe353;filter:drop-shadow(0 .19em var(--ink))}
@@ -327,7 +327,9 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
  #picker{bottom:0}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-#game:not([hidden]) ~ #notice{top:calc(var(--hud-bottom,6rem) + .65rem);bottom:auto;max-width:min(94vw,var(--hud-space,70vw));overflow-wrap:anywhere;text-wrap:balance}
+#game:not([hidden]) ~ #notice,#placeHint{top:calc(var(--hud-bottom,6rem + env(safe-area-inset-top)) + .65rem)}
+#game:not([hidden]) ~ #notice{bottom:auto;max-width:min(94vw,var(--hud-space,70vw));overflow-wrap:anywhere;text-wrap:balance}
+body:has(#notice:not([hidden])) #placeHint{visibility:hidden}
 @media(max-height:490px){
   #game:not([hidden]) ~ #notice{font-size:max(11px,.88em);padding:.54em 1em}
 }
@@ -447,11 +449,11 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
 #placing .round{height:clamp(44px,3.3em,62px);width:clamp(44px,3.3em,62px)}
 #descend svg{transform:rotate(180deg)}
 #placeHint,.placeActions{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:clamp(14px,1rem,19px)}
-#placeHint{top:calc(5.5em + env(safe-area-inset-top));padding:.6em 1.14em;background:#082344e8;border-color:#51e6d7;color:#cafff1}
+#placeHint{padding:.6em 1.14em;background:#082344e8;border-color:#51e6d7;color:#cafff1}
 #placeHint.invalid{color:#fff;border-color:#ff8787;background:#8c2537e6}
 .placeActions{color:var(--ink);bottom:calc(3.65em + env(safe-area-inset-bottom));gap:.9em}
 .placeActions .push{min-height:44px}
-.placeActions button:disabled{opacity:.85;color:#565140}
+.placeActions button:disabled{opacity:.9;color:#343c50}
 #hud #colorBtn{color:var(--ink)}
 #colorBtn .icon{filter:drop-shadow(0 0 1px white) drop-shadow(0 0 1px white)}
 @media(pointer:coarse),(max-width:720px){
@@ -465,8 +467,7 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
 @media(max-width:550px){
  #hud.placing #pad{bottom:calc(76px + env(safe-area-inset-bottom))}
  #placing .heightKeys{bottom:calc(84px + env(safe-area-inset-bottom))}
- #placeHint{top:calc(4.95em + env(safe-area-inset-top))}
 }
 @media(max-height:460px){
- #placeHint{top:calc(3.8em + env(safe-area-inset-top));padding:.35em .74em}
+ #placeHint{padding:.35em .74em}
 }
