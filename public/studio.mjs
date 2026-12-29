@@ -1,6 +1,6 @@
 import {icon as I} from './icons.mjs'
 import {BRUSH_MM,PAINT_LIMIT} from './paint.mjs'
-import {PaintPreview} from './paint-preview.mjs'
+import {PaintPreview,canStartStroke} from './paint-preview.mjs'
 
 const $=id=>document.getElementById(id)
 const palette=['#ffffff','#b7c8d4','#728798','#2c3850','#111931','#8f5b36','#d79151','#ffcf8a',
@@ -27,7 +27,7 @@ function studioMarkup(){
       <div class="studioControls">
         <div class="inkModes">
           <button data-ink="brush" class="row">${I('Pencil')}画笔</button>
-          <button data-ink="erase" class="row">${eraser}橡皮</button>
+          <button data-ink="erase" class="row" title="局部擦除会占用额度，全部擦净后释放额度">${eraser}橡皮</button>
           <button data-ink="turn" class="row">${I('Hand')}旋转</button>
         </div>
         <div class="row inkSizes"><b>粗细</b>${BRUSH_MM.map((n,i)=>`<button data-size="${i}" aria-label="${n} 毫米" title="${n} 毫米"><i style="width:${n+3}px"></i></button>`).join('')}</div>
@@ -65,7 +65,7 @@ export class Studio {
     this.panel=$('paintPanel')
     this.panel.innerHTML=studioMarkup()
     this.card=$('studioCard')
-    this.preview=new PaintPreview($('paintCanvas'),$('inkCursor'),(...args)=>this.finish(...args))
+    this.preview=new PaintPreview($('paintCanvas'),$('inkCursor'),(...args)=>this.finish(...args),(...args)=>this.meter(...args))
     this.samples=[]
     this.size=2
     this.color=palette[12]
@@ -95,11 +95,13 @@ export class Studio {
     this.card.querySelector('.studioControls').scrollTop=0
     $('hud').inert=true
     this.pose()
+    this.original=me.paint?this.preview.atlas.pixels.slice():null
     this.refresh()
     this.sampling(false)
   }
   close(){
     this.active=false
+    this.original=null
     this.match.picking=false
     this.panel.hidden=true
     this.sampleDrag=null
@@ -141,29 +143,37 @@ export class Studio {
     pressed('[data-color]',d=>d.color===this.color)
     pressed('[data-size]',d=>Number(d.size)===this.size)
     pressed('.inkModes button',d=>d.ink===this.mode)
-    $('studioTip').textContent=this.mode==='turn'?'拖动旋转 · 选画笔继续画':this.mode==='erase'?'擦回底色 · 拖空白处旋转':'在身上画 · 拖空白处旋转'
+    const eraseTip=this.draft.paint?'擦回底色 · 局部擦除占用额度':'还没有笔画 · 无需擦除'
+    $('studioTip').textContent=this.mode==='turn'?'拖动旋转 · 选画笔继续画':this.mode==='erase'?eraseTip:'在身上画 · 拖空白处旋转'
   }
-  refresh(full=false){
-    const used=Math.round(this.draft.paint.length*100/PAINT_LIMIT)
-    const low=full||PAINT_LIMIT-this.draft.paint.length<11
-    $('inkStatus').textContent=low?'笔画已满，可撤销或整身上色':'涂装用量 '+used+'%'
+  meter(length,full=false){
+    const low=full||!canStartStroke(length)
+    const used=low?100:length?Math.max(1,Math.min(99,Math.round(length*100/PAINT_LIMIT))):0
+    const hint=this.position||length>this.draft.paint.length?'已满，撤销或整身上色':'已满，整身上色可重画'
+    const status=$('inkStatus'),text=low?hint:'涂装用量 '+used+'%'
+    if(status.textContent===text)return
+    status.textContent=text
     $('inkMeter').classList.toggle('full',low)
     $('inkMeter').querySelector('i').style.width=used+'%'
+  }
+  refresh(full=false){
+    this.meter(this.draft.paint.length,full)
     this.panel.querySelector('[data-ink="undo"]').disabled=!this.position
     this.panel.querySelector('[data-ink="redo"]').disabled=this.position===this.history.length-1
     this.tools()
     this.preview.reset(this.draft)
   }
   save(color,paint){
+    if(color.toLowerCase()===this.draft.color.toLowerCase()&&paint===this.draft.paint){this.tools();return}
     this.history.length=this.position+1
     this.history.push({color,paint})
     this.position++
     this.refresh()
   }
-  finish(paths,full){
+  finish(paths,{clear=false}={}){
     if(!paths?.length){this.refresh();return}
-    const paint=[this.draft.paint,...paths].filter(Boolean).join('.')
-    if(full||paint.length>PAINT_LIMIT){this.refresh(true);return}
+    const paint=clear?'':[this.draft.paint,...paths].filter(Boolean).join('.')
+    if(paint.length>PAINT_LIMIT){this.refresh(true);return}
     this.save(this.draft.color,paint)
   }
   action(name){
@@ -171,8 +181,11 @@ export class Studio {
       case 'cancel':this.match.cancelTool();break
       case 'apply':{
         const {color,paint}=this.draft
+        const first=this.history[0]
+        const changed=color.toLowerCase()!==first.color.toLowerCase()||
+          paint!==first.paint&&(!paint||!this.original||!this.preview.matches(this.original))
         this.match.cancelTool()
-        this.match.send({type:'skin',color,paint})
+        if(changed)this.match.send({type:'skin',color,paint})
         break
       }
       case 'undo':if(this.position){this.position--;this.refresh()}break

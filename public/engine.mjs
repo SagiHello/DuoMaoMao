@@ -1,6 +1,7 @@
 import { world, shapes, standing } from './world.mjs';
-import { detailBoxes } from './surfaces.mjs';
+import { detailBoxes, floorTile } from './surfaces.mjs';
 import { validPaint } from './paint.mjs';
+import { coverage } from './camouflage.mjs';
 import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement,releasePoint,supportFace,restoreSupport } from './space.mjs';
 import {direction,scaled} from './contact.mjs';
 import { scatter } from './shotgun.mjs';
@@ -183,9 +184,11 @@ function level(map) {
   if (levels.has(map)) return levels.get(map);
   const {solids,objects}=world(map);
   const boxes=solids.map(obstacle),details=detailBoxes(map);
-  const colors=[...boxes,...objects.filter(o=>o.shell).map(obstacle)]
+  // A picked colour can belong to a cushion, picture, or individual plank.
+  // Navigation solids omit these details and physics merges the floor tiles.
+  const colors=[...details.filter(b=>!b.mergedFloor),...objects.filter(o=>o.shell||floorTile(o)).map(obstacle)]
     .filter(b=>validColor(b.color))
-    .map(b=>({...b,rgb:parseInt(b.color.slice(1),16)}));
+    .map(({x0,x1,y0,y1,z0,z1,color})=>({x0,x1,y0,y1,z0,z1,rgb:parseInt(color.slice(1),16)}));
   const grid=new Map();
   for (let i=-19;i<=19;i++) for (let j=-15;j<=15;j++) {
     const x=i/2,z=j/2;
@@ -284,19 +287,34 @@ function sightLine(game,p,q) {
 
 // Compare the disguise with nearby furniture, walls and flooring. Even a
 // perfect match can still be spotted at close range and never stops bullets.
-function visibility(game,q) {
-  const s=size(q),rgb=parseInt(q.color.slice(1),16);
-  let match=0;
+export function visibility(game,q) {
+  const s=size(q),near=new Map();
+  const left=q.x+(s.x0??-s.w/2),right=q.x+(s.x1??s.w/2);
+  const back=q.z+(s.z0??-s.d/2),front=q.z+(s.z1??s.d/2);
   for (const b of game.colors) {
-    const x=Math.max(0,b.x0-q.x-s.w/2,q.x-s.w/2-b.x1);
+    const x=Math.max(0,b.x0-right,left-b.x1);
+    if (x>=.8) continue;
+    const z=Math.max(0,b.z0-front,back-b.z1);
+    if (z>=.8) continue;
     const y=Math.max(0,b.y0-q.y-s.h,q.y-b.y1);
-    const z=Math.max(0,b.z0-q.z-s.d/2,q.z-s.d/2-b.z1);
     const dist=x*x+y*y+z*z;
-    if (dist>.64) continue;
-    const delta=Math.hypot((rgb>>16)-(b.rgb>>16),((rgb>>8)&255)-((b.rgb>>8)&255),(rgb&255)-(b.rgb&255));
-    match=Math.max(match,(1-Math.sqrt(dist)/.8)*(1-delta/115));
+    if (dist>=.64) continue;
+    near.set(b.rgb,Math.max(near.get(b.rgb)??0,1-Math.sqrt(dist)/.8));
   }
-  return 1-.65*match;
+  if (!near.size) return 1;
+  // Match each final ink independently. Mixing two contrasting inks into
+  // their RGB average would award camouflage for a colour nobody sees.
+  let match=0;
+  for (const {rgb,weight} of coverage(q.color,q.paint)) {
+    let best=0;
+    for (const [other,proximity] of near) {
+      if (proximity<=best) continue;
+      const delta=Math.hypot((rgb>>16)-(other>>16),((rgb>>8)&255)-((other>>8)&255),(rgb&255)-(other&255));
+      best=Math.max(best,proximity*(1-delta/115));
+    }
+    match+=weight*best;
+  }
+  return 1-.65*Math.min(1,match);
 }
 
 // Hunters patrol without knowledge of hidden positions. A disguised player
@@ -309,7 +327,8 @@ function botHunt(game,p,dt,now) {
       if (q.role!=='hider'||!q.hp) continue;
       const line=sightLine(game,p,q);
       if (!line || line.dist>10 || (line.dist>2&&Math.cos(line.yaw-p.yaw)<.1)) continue;
-      const chance=q.shape<0 ? .85 : q.moving ? .32 : .13*Math.max(0,1-line.dist/6)*visibility(game,q);
+      const chance=q.shape<0 ? .85 : q.moving ? .32 :
+        line.dist>=6 ? 0 : .13*(1-line.dist/6)*visibility(game,q);
       if (random()<chance) {
         b.target=q.id;
         b.fireAt=now+850+random()*650;

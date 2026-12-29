@@ -87,6 +87,10 @@ function addObject(boxes,o){
   }
 }
 
+export function floorTile(o){
+  return o.type==='box'&&!o.shell&&o.y+o.h/2<.009&&o.w>.4&&o.d>.4
+}
+
 export function detailBoxes(map){
   if(cache.has(map))return cache.get(map)
   const boxes=[]
@@ -95,8 +99,8 @@ export function detailBoxes(map){
     if(o.shell||(o.type==='label'&&o.bg==='transparent'))continue
     // Coalesce tiled floor finishes, not the separately raised rugs,
     // seams and inspection bay markings. No pose fits in a grout joint.
-    if(o.type==='box'&&o.y+o.h/2<.009&&o.w>.4&&o.d>.4){
-      floor??={x0:-10,x1:10,z0:-8,z1:8,y0:0,y1:o.y+o.h/2,color:o.color}
+    if(floorTile(o)){
+      floor??={x0:-10,x1:10,z0:-8,z1:8,y0:0,y1:o.y+o.h/2,color:o.color,mergedFloor:true}
     }else addObject(boxes,o)
   }
   if(floor)boxes.push(floor)
