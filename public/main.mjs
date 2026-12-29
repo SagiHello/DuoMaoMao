@@ -227,7 +227,7 @@ function send(msg){
    const err=solo.command('me',msg)
    if(err)toast(err)
    if(msg.type!=='input')receive(solo.snapshot('me'))
- }else if(cloud)cloud.send(msg)
+ }else if(cloud)return cloud.send(msg)
  else if(ws?.readyState===1) ws.send(JSON.stringify(msg))
 }
 function loading(on){

@@ -2,7 +2,7 @@ import * as T from 'three'
 import {detailBoxes} from './surfaces.mjs'
 import {roundedBoxIndices} from './hulls.mjs'
 import {restingPoints} from './contact.mjs'
-import {sceneRay,nearby,size,fits,bodyYaw,faceOffset} from './space.mjs'
+import {EPS,sceneRay,nearby,size,fits,bodyYaw,faceOffset,supportFace} from './space.mjs'
 import {SPREAD,pellets} from './shotgun.mjs'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
@@ -306,6 +306,24 @@ function blob(){
   return m
 }
 
+// A straight slide stays attached only when the same extremity touches
+// the same convex face at both ends. Check the swept body for obstacles
+// between those ends. The room geometry is static between snapshots.
+function canSlide(boxes,actor,p){
+  if(!boxes||actor.pin!==p.pin||actor.model.rotation.y!==bodyYaw(p))return false
+  const n=actor.normal,m=p.normal
+  if(n?.x!==m?.x||n?.y!==m?.y||n?.z!==m?.z)return false
+  if(actor.target.equals(p))return true
+  const s=size(p),{x,y,z}=actor.pos
+  const a=supportFace(boxes,{...p,x,y,z},s),b=supportFace(boxes,p,s)
+  if(!a||!b||a.box!==b.box||a.hull!==b.hull||a.plane!==b.plane)return false
+  const travel={x:p.x-x,y:p.y-y,z:p.z-z}
+  for(const k of ['x','y','z']){
+    if(Math.abs(b.point[k]-a.point[k]-travel[k])>EPS)return false
+  }
+  return fits(boxes,x,y,z,s,travel)
+}
+
 // Keep the miniature's contact shadow on its actual supporting surface,
 // including the underside of a shelf. Its origin is the centre of its feet.
 function contactShadow(shadow,pos,p){
@@ -461,7 +479,7 @@ export class View {
     const {origin,direction}=caster.ray
     return {eye:{...origin},dir:{...direction}}
   }
-  preview(at,me,ray){
+  preview(at,me,ray,distance){
     if(!at&&!ray){
       if(this.ghost)free(this.ghost)
       if(this.mark)free(this.mark)
@@ -483,10 +501,12 @@ export class View {
     const mark=this.mark
     mark.material.color.setHex(at?0x28ffcd:0xff354e)
     for(const line of mark.children)line.visible=!at
+    // Reuse the placement cast, even when there was no room for the pose.
+    // Keep the marker under the pointer if the body shifts along a ledge.
+    const t=distance??sceneRay(this.boxes,ray.eye,ray.dir)
+    mark.position.copy(ray.eye).addScaledVector(ray.dir,at?t:Math.max(.02,t))
     if(!at){
       if(this.ghost)this.ghost.visible=false
-      const t=sceneRay(this.boxes,ray.eye,ray.dir)
-      mark.position.copy(ray.eye).addScaledVector(ray.dir,Math.max(.02,t))
       return
     }
     const paint=me.paint||''
@@ -502,9 +522,6 @@ export class View {
     this.ghost.visible=true
     this.ghost.position.set(at.x,at.y,at.z)
     this.ghost.rotation.y=at.bodyYaw??bodyYaw(me)
-    // Keep the marker under the pointer even when the pose shifts a little
-    // sideways to balance on a narrow edge.
-    mark.position.copy(ray.eye).addScaledVector(ray.dir,sceneRay(this.boxes,ray.eye,ray.dir))
   }
   sample(x,y){
     const picker=new T.Raycaster()
@@ -520,7 +537,7 @@ export class View {
     if(!actor){
       const shadow=blob()
       this.scene.add(shadow)
-      actor={shadow,phase:0,pos:V(p.x,p.y,p.z)}
+      actor={shadow,phase:0,pos:V(p.x,p.y,p.z),target:V(p.x,p.y,p.z)}
       this.actors.set(p.id,actor)
     }
     const hunter=p.role==='hunter'
@@ -537,14 +554,22 @@ export class View {
       this.scene.add(actor.model)
     }
     const {pos,model,shadow}=actor
-    const dest=V(p.x,p.y,p.z)
-    const gap=dest.distanceTo(pos)
+    const gap=pos.distanceTo(p)
     // Smooth network steps and larger corrections without slowing local turns.
     const rate=cloud&&(yaw===undefined||gap>.32)?12:28
-    pos.lerp(dest,p.pin||gap>(cloud?2.4:1.4)?1:1-Math.exp(-delta*rate))
+    // 38 cm leaves room for the widest pose in the grid's 50 cm halo.
+    const snap=actor.placementId!==p.placementId||(p.pin
+      ?gap<.0001||gap>.38||!canSlide(this.boxes,actor,p)
+      :gap>(cloud?2.4:1.4))
+    if(snap)pos.copy(p)
+    else pos.lerp(p,1-Math.exp(-delta*rate))
+    actor.target.copy(p)
+    actor.pin=p.pin
+    actor.normal=p.normal
+    actor.placementId=p.placementId
     // A straight interpolation between valid positions can cut through a
     // corner or the top of a step. Keep even the intermediate frame clear.
-    if(!hunter&&gap&&!p.pin&&this.boxes&&!fits(this.boxes,pos.x,pos.y,pos.z,size(p)))pos.copy(dest)
+    if(!hunter&&gap&&!p.pin&&this.boxes&&!fits(this.boxes,pos.x,pos.y,pos.z,size(p)))pos.copy(p)
     model.visible=shadow.visible=!hidden&&p.hp>0
     model.position.copy(pos)
     if(hunter)shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
@@ -563,7 +588,7 @@ export class View {
     }
     if(p.shape<0){
       if(p.moving)actor.phase+=delta*(hunter?11:18)
-      const stride=p.pin?0:!p.onGround?.65:p.moving?Math.sin(actor.phase):0
+      const stride=p.pin||p.tight?0:!p.onGround?.65:p.moving?Math.sin(actor.phase):0
       for(const {pivot,arm,side} of model.userData.limbs) {
         if(arm&&hunter)continue
         pivot.rotation.x=stride*(arm?-side:side)*(hunter?.58:arm?.32:.33)

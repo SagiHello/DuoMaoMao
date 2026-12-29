@@ -29,23 +29,25 @@ export class Flight {
   }
   move(right,forward,vertical,dt){
     if(!right&&!forward&&!vertical)return
-    this.changed=true
+    const {x,y,z}=this.eye
     const c=Math.cos(this.yaw),s=Math.sin(this.yaw)
     const f=dt*3.1/Math.max(1,Math.hypot(right,forward,vertical))
     this.slide('x',(c*right-s*forward)*f)
     this.slide('z',(-s*right-c*forward)*f)
     this.slide('y',vertical*f)
+    this.changed||=x!==this.eye.x||y!==this.eye.y||z!==this.eye.z
   }
   choose(ray,me,dragging=false){
     const heading=ray?.yaw??this.yaw
     this.selection=ray&&{...ray,yaw:heading}
     this.changed=false
-    const at=this.at=ray&&placement(this.map,me,ray.eye,ray.dir,heading)
+    const trace={}
+    const at=this.at=ray&&placement(this.map,me,ray.eye,ray.dir,heading,trace)
     this.ray=at?{...ray,yaw:at.bodyYaw}:null
     this.facing=({'x+':Math.PI/2,'x-':-Math.PI/2,'z+':0,'z-':Math.PI})[at?.pin]??this.yaw
     if(at?.normal&&at.pin[0]!=='y')this.facing=Math.atan2(at.normal.x,at.normal.z)
     this.tilt=at?.pin==='y-'?.65:-.365
-    this.view.preview(at,ray&&{...me,...at},ray)
+    this.view.preview(at,ray&&{...me,...at},ray,trace.distance)
     const status=!ray?'guide':!at?'invalid':dragging?'drag':'selected'
     if(status===this.status)return
     this.status=status

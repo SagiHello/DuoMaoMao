@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#076fe8">
   <title>躲猫猫 · 3D 多人捉迷藏</title>
   <link rel="icon" href="assets/avatar.svg?v=30705d61ee4d" type="image/svg+xml">
-  <link rel="preload" href="play.js?v=1edaa55ef635" as="script">
+  <link rel="preload" href="play.js?v=b5e509427813" as="script">
   <link rel="preload" href="../cloud/web/cover.webp?v=c8edddc66103" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
   <style>html:not(.cover-fallback) #backdrop{background-image:url(../cloud/web/cover.webp?v=c8edddc66103)}</style>
-  <link rel="stylesheet" href="style.css?v=f9577795937c" onerror="this.onerror=null;this.href='style.css?v=f9577795937c&amp;retry=1'">
+  <link rel="stylesheet" href="style.css?v=b5518e8c4af9" onerror="this.onerror=null;this.href='style.css?v=b5518e8c4af9&amp;retry=1'">
 </head>
 <body>
   <div id="backdrop"></div>
@@ -52,6 +52,7 @@
       <div id="spectate" hidden></div>
       <button id="skip" class="row" data-action="skip" hidden><i data-icon="FastForward"></i>提前搜寻</button>
       <button id="place" class="row hud-panel" data-action="place" title="自由摆放 (R)" hidden><i data-icon="MapPin"></i>摆放<kbd>R</kbd></button>
+      <div id="slideMeter" class="hud-panel" hidden><span></span></div>
       <button id="scope" class="row hud-panel" data-action="scope" aria-pressed="false" title="切换 3 倍瞄准 (Z)" hidden><i data-icon="ScanEye"></i>3×<kbd>Z</kbd></button>
       <div id="placing" hidden>
         <div id="placeHint" class="hud-panel" role="status"></div>
@@ -110,10 +111,10 @@
         notice.replaceChildren(button)
         button.focus()
       }
-      retry.src='play.js?v=1edaa55ef635&retry=1'
+      retry.src='play.js?v=b5e509427813&retry=1'
       document.body.appendChild(retry)
     }
   </script>
-  <script src="play.js?v=1edaa55ef635" onerror="retryGame()"></script>
+  <script src="play.js?v=b5e509427813" onerror="retryGame()"></script>
 </body>
 </html>

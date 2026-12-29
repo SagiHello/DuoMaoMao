@@ -437,10 +437,15 @@ body:has(#notice:not([hidden])) #placeHint{visibility:hidden}
 #place,#scope{position:absolute;top:calc(var(--off) + 3.9em + env(safe-area-inset-top));right:calc(var(--off) + env(safe-area-inset-right));min-height:42px;gap:.43em;padding:0 .85em;z-index:2;color:#78ffe7}
 #place>.icon,#scope>.icon{width:1.38em;height:1.38em}
 #hud:has(#skip:not([hidden])) #place{left:calc(var(--off) + env(safe-area-inset-left));right:auto}
+#slideMeter{position:absolute;top:calc(var(--off) + 3.9em + 49px + env(safe-area-inset-top));right:calc(var(--off) + env(safe-area-inset-right));color:#a1fff1;padding:.31em .64em;white-space:nowrap;font-variant-numeric:tabular-nums;pointer-events:none}
+#slideMeter span{font-size:clamp(12px,.88em,16px)}
+#slideMeter.stopped{color:#ffe38a}
+#hud:has(#skip:not([hidden])) #slideMeter{left:calc(var(--off) + env(safe-area-inset-left));right:auto}
+#hud:is(.inactive,.placing,.sampling) #slideMeter{display:none}
 #scope[aria-pressed="true"]{background:#ffe052;border-color:#152447;color:var(--ink)}
 #hud.placing :is(#place,#toolbar,#jump,#skip,#chatButton){display:none}
 #hud.placing #pad{bottom:calc(var(--off) + env(safe-area-inset-bottom))}
-#hud.placing.direct :is(.placeActions,.heightKeys,#pad,#hints){display:none}
+#hud.placing.direct :is(.placeActions,.heightKeys,#pad:not(.steering),#hints){display:none}
 #placing .heightKeys{position:absolute;display:grid;gap:.8em;right:calc(var(--off) + env(safe-area-inset-right));bottom:calc(var(--off) + env(safe-area-inset-bottom))}
 #placing .round{height:clamp(44px,3.3em,62px);width:clamp(44px,3.3em,62px)}
 #descend svg{transform:rotate(180deg)}
@@ -457,15 +462,21 @@ body:has(#notice:not([hidden])) #placeHint{visibility:hidden}
 @media(pointer:coarse),(max-width:720px){
  #place kbd,#scope kbd{display:none}
  #place,#scope{font-size:14px;top:calc(4.25em + env(safe-area-inset-top))}
- #hud:has(#skip:not([hidden])) #place{left:calc(10px + env(safe-area-inset-left))}
+ #slideMeter{top:calc(108px + env(safe-area-inset-top))}
+ #hud:has(#skip:not([hidden])) :is(#place,#slideMeter){left:calc(10px + env(safe-area-inset-left))}
 }
 @media(pointer:coarse){
  .placeActions{bottom:calc(16px + env(safe-area-inset-bottom))}
+}
+@media(max-width:720px){
+ #slideMeter{right:calc(10px + env(safe-area-inset-right));padding:4px 7px}
+ #slideMeter span{font-size:12px}
 }
 @media(max-width:550px){
  #hud.placing #pad{bottom:calc(76px + env(safe-area-inset-bottom))}
  #placing .heightKeys{bottom:calc(84px + env(safe-area-inset-bottom))}
 }
+#hud #pad.steering{top:var(--pad-top);bottom:auto;z-index:1}
 @media(max-height:460px){
  #placeHint{padding:.35em .74em}
 }

@@ -4,11 +4,13 @@ import {readPaint} from './paint.mjs'
 import {Flight} from './flight.mjs'
 import {View} from './render.mjs'
 import {shapes} from './world.mjs'
-import {releasePoint} from './space.mjs'
 import {SHOT_MS,predictPlayer} from './engine.mjs'
 
 const $=id=>document.getElementById(id)
 const canvas=$('world'),keys=new Set()
+const movementKeys=new Set(['KeyW','KeyA','KeyS','KeyD'])
+const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
+const predictionMs=650
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n))
 const two=i=>String(i).padStart(2,'0')
 const livingHider=p=>p.role==='hider'&&p.hp>0
@@ -47,6 +49,9 @@ function advance(local,now){
     local.at=next
   }
 }
+function predictedRoom(room,player){
+  return {...room,players:room.players.map(p=>p.id===player.id?player:p)}
+}
 export class Match {
  constructor(send,sound,toast,pause){
    Object.assign(this,{send,sound,toast,pause})
@@ -54,18 +59,39 @@ export class Match {
    this.resetInput()
    this.bind()
  }
- resetInput(){
-   this.local=null
-   this.pending=[]
-   keys.clear()
-   this.stick={x:0,z:0}
+ resetInput(keepMovement=false){
+   this.slide=null
+   const meter=$('slideMeter')
+   if(meter)meter.hidden=true
+   // Changing tools must not require lifting and pressing a movement key or
+   // the joystick again. Flight lift and other one-shot actions never carry over.
+   if(keepMovement){
+     for(const key of keys)if(!movementKeys.has(key))keys.delete(key)
+   }else{
+     this.local=null
+     this.pending=[]
+     this.placedAt=null
+     keys.clear()
+     this.clearStick()
+   }
    this.drag=null
-   this.placedAt=null
    this.jump=false
    this.lift=0
    this.firing=false
-   this.lastInput=0
-   $('pad').firstElementChild.style.transform=''
+   this.lastInput=keepMovement?-Infinity:0
+ }
+ clearStick(){
+   const pad=$('pad')
+   if(this.stickPointer){
+     const {id}=this.stickPointer
+     this.stickPointer=null
+     this.lastInput=-Infinity
+     pad.classList.remove('steering')
+     pad.style.setProperty('--pad-top','')
+     if(pad.hasPointerCapture?.(id))pad.releasePointerCapture?.(id)
+   }
+   this.stick={x:0,z:0}
+   pad.firstElementChild.style.transform=''
  }
  start(room){
    this.view??=new View(canvas)
@@ -106,7 +132,7 @@ export class Match {
  unlock(){
    if(document.pointerLockElement)document.exitPointerLock()
  }
- cancelTool(){
+ cancelTool(resume=false){
    const was=this.studio?.active||this.picking||this.flight||this.scoped||this.drag?.place
    if(this.studio?.active)this.studio.close()
    if(this.drag?.place)this.drag=null
@@ -116,7 +142,8 @@ export class Match {
      $('placing').hidden=true
      $('hud').classList.remove('placing','direct')
      canvas.classList.remove('dropping','blocked')
-     this.resetInput()
+     this.resetInput(resume)
+     if(resume)canvas.focus({preventScroll:true})
      this.hints()
    }
    if(this.scoped)this.scope(false)
@@ -168,22 +195,90 @@ export class Match {
    bar.hidden=!current
  }
  reconcile(room,me){
-   if(!this.playing||room.phase==='end'){
+   if(!this.playing||!['hide','hunt'].includes(room.phase)){
      this.local=null
      this.pending=[]
      return
    }
    const now=performance.now()
-   const at=clamp(room.localInputAt??now,now-650,now)
+   // A request sent before the drop can still return afterwards. Refresh
+   // damage, peers and the match clock without replaying pre-drop movement.
+   if(this.placedAt?.ticket&&this.local&&now<this.local.until&&this.placementAvailable&&
+      (room.localPlaceId??0)<this.placedAt.ticket){
+     this.local.player.hp=me.hp
+     this.local.state=predictedRoom(room,this.local.player)
+     advance(this.local,now)
+     return
+   }
+   const at=clamp(room.localInputAt??now,now-predictionMs,now)
    const player={...me}
-   const state={...room,players:room.players.map(p=>p.id===me.id?player:p)}
-   const local=this.local={player,state,at,until:now+650,input:{...room.localInput}}
+   const state=predictedRoom(room,player)
+   const local=this.local={player,state,at,until:now+predictionMs,input:{...room.localInput}}
    this.pending=this.pending.filter(change=>change.at>at)
    for(const change of this.pending){
      advance(local,change.at)
      local.input={...change.input}
    }
    advance(local,now)
+ }
+ movement(){
+   return {type:'input',yaw:this.yaw,pitch:this.pitch,jump:this.jump,
+     forward:axis('KeyW','KeyS')+this.stick.z,right:axis('KeyD','KeyA')+this.stick.x}
+ }
+ // A fixed camera and a blank wall give almost no visual cue that a
+ // stationary pose has moved. Measure the local pose, never raw input or a
+ // teammate's coordinates. Start a new distance when direction changes.
+ showSlide(t){
+   const meter=$('slideMeter')
+   if(!meter)return
+   const p=this.local?.player??this.me
+   if(!this.playing||this.hunter||this.flight||this.picking||!p.onGround||
+      !(p.tight||(p.pin&&p.pin!=='y+'))){
+     this.slide=null
+     if(!meter.hidden)meter.hidden=true
+     return
+   }
+   const {x,y,z,pin,placementId}=p
+   const prev=this.slide
+   if(!prev||prev.pin!==pin||prev.placementId!==placementId){
+     meter.hidden=true
+     this.slide={x,y,z,pin,placementId,at:t,distance:0}
+     return
+   }
+   const {forward,right}=this.movement()
+   const dx=x-prev.x,dy=y-prev.y,dz=z-prev.z,d=Math.hypot(dx,dy,dz)
+   Object.assign(prev,{x,y,z})
+   if(!forward&&!right){
+     prev.at=t
+     prev.distance=0
+     if(t>prev.until)meter.hidden=true
+     return
+   }
+   const stopped=d<.00001
+   if(stopped&&t-prev.at<300)return
+   const compact=globalThis.innerWidth<=720
+   let text=compact?'换个方向':'受阻 · 换个方向'
+   if(!stopped){
+     const c=Math.cos(this.yaw),s=Math.sin(this.yaw)
+     const up=pin&&pin[0]!=='y'?dy:-s*dx-c*dz
+     const side=c*dx-s*dz
+     const dir=(Math.round(Math.atan2(side,up)*4/Math.PI)+8)%8
+     prev.distance=(prev.dir===dir?prev.distance:0)+d
+     prev.at=t
+     prev.dir=dir
+     text='↑↗→↘↓↙←↖'[dir]+(compact?' ':' 移动 ')+prev.distance.toFixed(2)+' m'
+   }
+   prev.until=t+950
+   meter.classList.toggle('stopped',stopped)
+   if(meter.firstElementChild.textContent!==text)meter.firstElementChild.textContent=text
+   if(meter.hidden)meter.hidden=false
+ }
+ sendInput(msg){
+   if(this.local&&this.local.at<this.local.until){
+     this.pending.push({at:this.local.at,input:msg})
+     this.local.input={...msg}
+   }
+   this.send(msg)
  }
  receive(room){
    if(!this.active)return
@@ -194,18 +289,29 @@ export class Match {
    const me=this.me
    this.deadline=performance.now()+room.remaining
    if((this.flight||this.drag?.place)&&(newRound||!this.canPlace))this.cancelTool()
+   if(newRound)this.resetInput()
    if(this.flight?.selection&&old&&(old.shape!==me.shape||old.color!==me.color||old.paint!==me.paint)){
-     this.flight.choose(this.flight.selection,me,this.drag?.place&&this.drag.moved)
+     if(this.drag?.place&&this.drag.moved){
+       this.flight.changed=true
+       this.previewDrag(this.drag)
+     }else this.flight.choose(this.flight.selection,me)
    }
    const alive=room.players.filter(livingHider)
    if(!me.hp||this.spectator)this.spectate(this.teammates)
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
    if(this.placedAt){
-     const {x,y,z,pin,until}=this.placedAt
-     if(newRound||!this.placementAvailable||performance.now()>until)this.placedAt=null
-     else if(me.pin===pin&&Math.hypot(me.x-x,me.y-y,me.z-z)<.001){
+     const {x,y,z,pin,until,ticket}=this.placedAt
+     const matched=me.pin===pin&&Math.hypot(me.x-x,me.y-y,me.z-z)<.001
+     if(!this.placementAvailable||performance.now()>=until)this.placedAt=null
+     else if(ticket?room.localPlaceId>=ticket:matched){
        this.placedAt=null
-       if(this.playing&&!this.flight)this.toast('已贴合 · 拖空白环视，跳跃脱离',1800)
+       if(matched&&this.playing&&!this.flight){
+         const wall=pin[0]!=='y'
+         const touch=window.matchMedia?.('(pointer: coarse)').matches
+         const move=touch?(wall?'正对墙面推摇杆上下横移，跳跃脱离':'摇杆移动，跳跃脱离')
+           :(wall?'正对墙面 W/S 上下，A/D 横移，空格脱离':'WASD 移动，空格脱离')
+         this.toast('已贴合 · '+move,wall?2600:1800)
+       }
      }
    }
    if(prior!==room.phase&&(room.phase==='hide'||room.phase==='hunt')){
@@ -284,10 +390,11 @@ export class Match {
    if(!this.canPlace)return
    this.unlock()
    this.cancelTool()
-   this.resetInput()
+   this.resetInput(true)
    this.drag=drag
-   this.send({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
-   this.flight=new Flight(this.view,this.state,this.me,this.yaw,!!drag)
+   if(this.local)advance(this.local,performance.now())
+   this.sendInput({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
+   this.flight=new Flight(this.view,this.state,this.local?.player??this.me,this.yaw,!!drag)
    $('notice').hidden=true
    $('hud').classList.add('placing')
    $('hud').classList.toggle('direct',!!drag)
@@ -304,12 +411,36 @@ export class Match {
    if(this.flight){
      if(name==='confirmPlace'&&this.flight.ray&&!this.drag&&this.canPlace){
        const {ray,at,facing,tilt}=this.flight
-       this.cancelTool()
+       this.cancelTool(true)
+       const cloud=window.DUO_PUBLIC&&!this.alone
+       const now=performance.now()
+       // A solo game may synchronously deliver its authoritative snapshot.
+       if(!cloud)this.placedAt={...at,until:now+2000}
+       const ticket=this.send({type:'place',...ray,round:this.state.round})
+       if(cloud){
+         if(!Number.isSafeInteger(ticket)||ticket<=0)return
+         // The local ticket counts requests. The player counter counts
+         // successful placements and tells the renderer when to snap to one.
+         const placementId=(this.local?.player.placementId??this.me.placementId??0)+1
+         const player={...this.me,...at,placementId,vy:0,onGround:true,moving:false}
+         delete player.tight
+         const until=now+predictionMs
+         this.placedAt={...at,ticket,until}
+         this.pending=[]
+         this.local={player,state:predictedRoom(this.state,player),at:now,until,input:{}}
+       }
        this.yaw=facing
        this.pitch=tilt
-       this.placedAt={...at,until:performance.now()+2000}
-       this.send({type:'place',...ray,round:this.state.round})
-     }else if(name==='cancelPlace'||name==='place')this.cancelTool()
+       // Queue a held direction before the immediate room sync fires. That
+       // way the same packet can carry both the drop and the first step.
+       if(cloud){
+         const held=this.movement()
+         if(held.forward||held.right){
+           this.lastInput=now
+           this.sendInput(held)
+         }
+       }
+     }else if(name==='cancelPlace'||name==='place')this.cancelTool(true)
      return
    }
    switch(name){
@@ -342,9 +473,10 @@ export class Match {
    const k=(isTouch?.0056:.0032)/(this.scoped?3:1)
    if(this.flight){
      if(this.flight.direct)return
-     if(dx||dy)this.flight.changed=true
+     const pitch=this.flight.pitch
      this.flight.yaw-=dx*k
      this.flight.pitch=clamp(this.flight.pitch-dy*k,-1.565,1.565)
+     if(dx||pitch!==this.flight.pitch)this.flight.changed=true
      return
    }
    const turn=this.hunter?k:isTouch?Math.max(.0062,Math.PI/Math.max(320,globalThis.innerWidth||1000)):.004
@@ -358,13 +490,17 @@ export class Match {
    this.drag=null
    if(this.flight?.direct)this.cancelTool()
    else if(d.place){
-     this.flight?.choose(null)
+     if(d.moved)this.flight?.choose(null)
      canvas.classList.remove('dropping','blocked')
    }
  }
  previewDrag(d,held=true){
-   const ray=this.view.selectRay(d.x/innerWidth,d.y/innerHeight,this.flight)
-   this.flight.choose(ray,this.me,d.moved)
+   if(this.flight.changed||d.x!==d.previewX||d.y!==d.previewY){
+     const ray=this.view.selectRay(d.x/innerWidth,d.y/innerHeight,this.flight)
+     this.flight.choose(ray,this.me,d.moved)
+     d.previewX=d.x
+     d.previewY=d.y
+   }else if(held)return
    canvas.classList.toggle('dropping',held)
    canvas.classList.toggle('blocked',held&&!this.flight.ray)
  }
@@ -386,7 +522,9 @@ export class Match {
      if(up&&document.elementFromPoint&&document.elementFromPoint(x,y)!==canvas){this.cancelDrag();return}
      // A click on yourself is neither a placement nor a request for pointer lock.
      if(d.moved&&!this.flight)this.startPlacement(d)
-     if(this.flight&&(d.moved||up))this.previewDrag(d,!up)
+     // Show the first preview immediately. Coalesce subsequent samples
+     // into the next draw, always flushing the final position on release.
+     if(this.flight&&(up||d.moved&&d.previewX===undefined))this.previewDrag(d,!up)
    }else{
      const gain=d.second ? .5 : 1
      this.rotate(dx*gain,dy*gain,d.touch)
@@ -402,7 +540,7 @@ export class Match {
      if(!this.flight)this.toast('拖动自己，松手摆放',1200)
      else if(d.moved&&this.flight.ray)this.action('confirmPlace')
      else if(this.flight.direct){
-       this.cancelTool()
+       this.cancelTool(true)
        this.toast('这里放不下，请换个位置',1400)
      }
    }else if(!this.flight&&!d.self&&!d.moved&&e.button===0&&this.playing&&e.pointerType==='mouse'){
@@ -437,11 +575,25 @@ export class Match {
      for(const el of [timer,$('hud'),$('skip')])observer.observe(el)
    }
    document.addEventListener('pointerlockchange',()=>{this.cancelDrag();this.hints();this.firing=false})
-   window.addEventListener('resize',()=>{this.cancelDrag();this.view?.resize();noticeLayout()})
+   const resetPointers=()=>{
+     this.cancelDrag()
+     this.clearStick()
+     this.lift=0
+   }
+   window.screen?.orientation?.addEventListener?.('change',resetPointers)
+   window.addEventListener('resize',()=>{
+     resetPointers()
+     this.view?.resize()
+     noticeLayout()
+   })
    const unfocus=()=>{if(this.flight)this.cancelTool();else this.resetInput()}
    window.addEventListener('blur',unfocus)
    document.addEventListener('visibilitychange',()=>{if(document.hidden)unfocus()})
-   window.addEventListener('keyup',e=>keys.delete(e.code))
+   // Send starts and stops on the next frame, without increasing the
+   // normal polling rate for held keys, auto-repeat or joystick movement.
+   window.addEventListener('keyup',e=>{
+     if(keys.delete(e.code)&&movementKeys.has(e.code))this.lastInput=-Infinity
+   })
    window.addEventListener('keydown',e=>{
      if(!this.controls||e.defaultPrevented||e.isComposing||e.altKey||e.metaKey||e.ctrlKey)return
      if(e.target.isContentEditable||['INPUT','TEXTAREA'].includes(e.target.tagName)||(e.code==='Space'&&e.target.tagName==='BUTTON'))return
@@ -450,6 +602,7 @@ export class Match {
        if(!e.repeat)this.action(e.code==='KeyQ'?'prev':'next')
        return
      }
+     if(!keys.has(e.code)&&movementKeys.has(e.code))this.lastInput=-Infinity
      keys.add(e.code)
      if(['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault()
      if(e.repeat||!this.playing)return
@@ -500,6 +653,7 @@ export class Match {
    for(const evt of ['pointermove','pointerup'])canvas.addEventListener(evt,e=>this.movePointer(e))
    for(const evt of ['pointercancel','lostpointercapture','pointerleave'])canvas.addEventListener(evt,e=>this.cancelDrag(e.pointerId))
    for(const evt of ['pointerup','pointercancel'])window.addEventListener(evt,e=>{
+     if(this.stickPointer?.id===e.pointerId)this.clearStick()
      this.cancelDrag(e.pointerId)
      this.firing=false
    })
@@ -510,23 +664,44 @@ export class Match {
    }
    const pad=$('pad')
    function steer(e){
-     const b=pad.getBoundingClientRect()
-     const dx=e.clientX-b.left-b.width/2,dy=e.clientY-b.top-b.height/2
-     const rim=.34*b.width, f=Math.max(rim,Math.hypot(dx,dy))
+     const {x,y,rim}=this.stickPointer
+     const dx=e.clientX-x,dy=e.clientY-y
+     const f=Math.max(rim,Math.hypot(dx,dy))
+     if(Boolean(dx||dy)!==Boolean(this.stick.x||this.stick.z))this.lastInput=-Infinity
      this.stick={x:dx/f,z:-dy/f}
      pad.firstElementChild.style.transform='translate('+dx*rim/f+'px,'+dy*rim/f+'px)'
    }
-   pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);steer.call(this,e)}
-   pad.onpointermove=e=>{if(pad.hasPointerCapture(e.pointerId))steer.call(this,e)}
-   pad.onlostpointercapture=()=>{this.stick={x:0,z:0};pad.firstElementChild.style.transform=''}
+   pad.onpointerdown=e=>{
+     if(!this.playing||this.stickPointer)return
+     const b=pad.getBoundingClientRect()
+     if(!(b.width>0&&b.height>0))return
+     pad.setPointerCapture(e.pointerId)
+     // The toolbar and flight controls have different heights on a phone.
+     // Keep the stick under the same finger until it actually lifts.
+     this.stickPointer={id:e.pointerId,x:b.left+b.width/2,y:b.top+b.height/2,rim:.34*b.width}
+     pad.style.setProperty('--pad-top',b.top+'px')
+     pad.classList.add('steering')
+     steer.call(this,e)
+   }
+   pad.onpointermove=e=>{if(this.stickPointer?.id===e.pointerId)steer.call(this,e)}
+   pad.onpointerup=pad.onpointercancel=pad.onlostpointercapture=e=>{
+     if(!e||e.pointerId===this.stickPointer?.id)this.clearStick()
+   }
    $('fire').onpointerdown=e=>{e.preventDefault();this.firing=true;this.shoot()}
  }
  frame(t){
    if(!this.active||!this.state)return
    const dt=this.lastT?Math.min(.09,(t-this.lastT)/1000):.02
    this.lastT=t
-   if(this.local)advance(this.local,performance.now())
-   const seconds=Math.max(0,Math.ceil((this.deadline-performance.now())/1000))
+   const now=performance.now()
+   if(this.placedAt?.ticket&&(now>=this.placedAt.until||!this.canPlace)){
+     this.local=null
+     this.pending=[]
+     this.placedAt=null
+   }
+   if(this.local)advance(this.local,now)
+   this.showSlide(t)
+   const seconds=Math.max(0,Math.ceil((this.deadline-now)/1000))
    if(seconds===0&&this.state.phase==='hunt'&&(this.flight||this.drag?.place))this.cancelTool()
    const timer=two(Math.floor(seconds/60))+':'+two(seconds%60)
    if(this.studio?.active)this.studio.clock(timer,this.state.phase)
@@ -536,33 +711,23 @@ export class Match {
      $('place').hidden=!this.placementAvailable
    }
    if(this.controls){
-     const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
      this.rotate(axis('ArrowRight','ArrowLeft')*670*dt,axis('ArrowDown','ArrowUp')*480*dt)
      if(this.flight){
        if(!this.flight.direct){
          this.flight.move(axis('KeyD','KeyA')+this.stick.x,axis('KeyW','KeyS')+this.stick.z,
            axis('Space','ShiftLeft')-Number(keys.has('ShiftRight'))+this.lift,dt)
-         if(this.flight.changed&&this.drag?.place&&this.drag.moved)this.previewDrag(this.drag)
        }
-       this.view.draw(this.state,this.me.id,this.yaw,this.pitch,dt,t/1000,this.flight)
+       if(this.drag?.place&&this.drag.moved)this.previewDrag(this.drag)
+       this.view.draw(this.local?.state??this.state,this.me.id,this.yaw,this.pitch,dt,t/1000,this.flight)
        return
      }
      if(this.firing||keys.has('KeyF'))this.shoot()
      if(this.playing&&(t-this.lastInput>32||this.jump)){
        this.lastInput=t
-       const msg={type:'input',yaw:this.yaw,pitch:this.pitch,jump:this.jump,
-         forward:axis('KeyW','KeyS')+this.stick.z,right:axis('KeyD','KeyA')+this.stick.x}
-       if(this.jump){
-         const p=this.local?.player??this.me
-         if(p.pin&&this.view.boxes&&!releasePoint(this.view.boxes,p))this.toast('这里太窄，拖动小人或点「摆放」换位',1800)
-         else if(p.onGround)this.sound('jump')
-       }
-       if(this.local&&this.local.at<this.local.until){
-         this.pending.push({at:this.local.at,input:msg})
-         this.local.input={...msg}
-       }
+       const msg=this.movement()
+       if(this.jump&&(this.local?.player??this.me).onGround)this.sound('jump')
        this.jump=false
-       this.send(msg)
+       this.sendInput(msg)
      }
    }
    // Follow the team's view between network updates. Dragging or using the

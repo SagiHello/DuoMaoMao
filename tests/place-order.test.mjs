@@ -187,3 +187,38 @@ test('cloud placement: rematch clears old prediction and any input waiting behin
   assert.equal(room.state.localInputAt,undefined)
   assert.deepEqual(sync().commands,[])
 })
+
+test('cloud placement: flush immediately and acknowledge only the included local drop, even after a retry',async t=>{
+  const {room,sync,exchange,warnings}=client(t)
+  const scheduled=[]
+  room.schedule=delay=>scheduled.push(delay)
+  const poll=sync()
+  const first=room.send(wall)
+  assert.equal(first,1)
+  assert.deepEqual(scheduled,[0])
+  const firstPacket=sync()
+  const second=room.send(wall)
+  const third=room.send(ceiling)
+  assert.ok(third>second&&second>first)
+  let warning
+  t.mock.method(globalThis,'fetch',async(_url,{body})=>{
+    assert.doesNotMatch(body,/placeSerial|localPlaceId|placementId/)
+    return Response.json({warning,state:{phase:'hunt',round:1,players:[]}})
+  })
+  scheduled.length=0
+  await exchange(poll)
+  assert.equal(room.state.localPlaceId,undefined)
+  assert.equal(scheduled.at(-1),0,'flush the queued drop on completion of the old poll')
+  await exchange(firstPacket,10,1)
+  assert.equal(room.state.localPlaceId,first)
+  assert.equal(scheduled.at(-1),0)
+  const rapid=sync()
+  assert.deepEqual(rapid.commands,[wall,ceiling])
+  warning='这里放不下，试试其他位置'
+  await exchange(rapid)
+  assert.equal(room.state.localPlaceId,third,'a rejection also ends prediction')
+  assert.deepEqual(warnings,[warning])
+  warning=null
+  await exchange(sync())
+  assert.equal(room.state.localPlaceId,undefined)
+})

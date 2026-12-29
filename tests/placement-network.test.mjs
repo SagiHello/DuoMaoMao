@@ -213,7 +213,7 @@ test('cloud placement: late packets cannot move a survivor during results or pin
 test('cloud placement: the browser stamps the round even without paint or chat in the packet',()=>{
   const room=Object.create(CloudRoom.prototype)
   let packet
-  Object.assign(room,{seq:9,state:{phase:'hunt',round:3,players:[]},commands:[],
+  Object.assign(room,{seq:9,state:{phase:'hunt',round:3,players:[]},commands:[],placeIds:new WeakMap(),placeSerial:0,schedule(){},
     exchange:p=>{packet=p},notify:assert.fail})
   room.send(wall)
   room.sync()

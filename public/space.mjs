@@ -11,7 +11,7 @@ const bounds=new WeakMap()
 export function size(p){
   if(p.role==='hunter')return hunterSize
   const pose=shapes[p.shape]||standing
-  if(!p.pin||!Number.isFinite(p.bodyYaw))return pose
+  if(!(p.pin||p.tight)||!Number.isFinite(p.bodyYaw))return pose
   const cached=bounds.get(p)
   if(cached?.pose===pose&&cached.yaw===p.bodyYaw)return cached.size
   const size=poseBounds(pose,p.bodyYaw)
@@ -140,12 +140,13 @@ export function sceneRay(boxes,o,d,contact,margin=0){
 
 // The browser submits a ray, never a trusted player position. The server
 // repeats the first-hit and whole-pose clearance tests on its own map.
-export function placement(map,p,eye,dir,yaw=bodyYaw(p)??0){
+export function placement(map,p,eye,dir,yaw=bodyYaw(p)??0,trace){
   if(!eye||!dir||!axes.every(k=>Number.isFinite(eye[k])&&eye[k]>lo[k]&&eye[k]<hi[k]&&Number.isFinite(dir[k])))return null
   const length=Math.hypot(dir.x,dir.y,dir.z)
   if(Math.abs(length-1)>.0001||!Number.isFinite(yaw)||p.role!=='hider')return null
   const boxes=detailBoxes(map),contact={}
   const t=sceneRay(boxes,eye,dir,contact)
+  if(trace)trace.distance=t
   if(!contact.pin||t<.001)return null
   const point={}
   for(const k of axes)point[k]=eye[k]+dir[k]*t
@@ -312,6 +313,9 @@ export function changePose(boxes,p,s){
     const face=supportFace(boxes,p,old)
     return face&&mount(boxes,poseBounds(s,p.bodyYaw),p.bodyYaw,face.plane?face.point:point,face)
   }
+  // Between a tight drop and the first place there is room to turn,
+  // changing paint must not try to inflate the walking envelope either.
+  if(p.tight)return fits(boxes,x,y,z,poseBounds(s,bodyYaw(p)))?{x,y,z}:null
   // Resizing on the underside of a shelf or a wall must keep contact.
   if(p.pin==='y-')y+=old.h-s.h
   if(p.pin?.[0]==='x')x+=(s.w-old.w)*(p.pin==='x+'?.5:-.5)

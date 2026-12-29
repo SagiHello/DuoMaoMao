@@ -17,6 +17,7 @@ const options=payload=>({
 })
 const active=state=>state.phase==='hide'||state.phase==='hunt'
 const transition=cmd=>cmd.type==='start'||cmd.type==='lobby'
+const urgent=cmd=>cmd.type==='chat'||cmd.type==='place'
 // Placement clears the server's held controls. A previously sent packet
 // (including a retry from an older client) can have input before placement.
 function heldInput(commands=[]){
@@ -47,6 +48,8 @@ export class CloudRoom {
   constructor(receive,notify,failed){
     Object.assign(this,{receive,notify,failed})
     this.seq=0
+    this.placeSerial=0
+    this.placeIds=new WeakMap()
     this.chatAfter=0
     this.commands=[]
     this.visibility=()=>{
@@ -83,9 +86,16 @@ export class CloudRoom {
       if(transition(msg))this.transitionPending=true
       // A jump pressed before the drop must never get merged into a new
       // movement sample from after the drop.
-      if(msg.type==='place')this.input=null
+      if(msg.type==='place'){
+        this.input=null
+        // Local-only receipt. Keep it on the queued object (even for a
+        // retried packet), never on the wire or in another player's view.
+        msg={...msg}
+        this.placeIds.set(msg,++this.placeSerial)
+      }
       this.commands.push(msg)
-      if(msg.type==='chat'||!active(this.state))this.schedule(0)
+      if(urgent(msg)||!active(this.state))this.schedule(0)
+      if(msg.type==='place')return this.placeSerial
     }
   }
 
@@ -190,6 +200,11 @@ export class CloudRoom {
     if(next.chatVersion!==CHAT_VERSION)this.chatAfter=0
     else if(next.chat?.length)this.chatAfter=next.chat.at(-1).id
     const input=heldInput(packet.commands)
+    // A reply to an older poll is not a verdict on the latest drop.
+    // Rejected drops must also release the matching local prediction.
+    for(const cmd of packet.commands??[]){
+      if(this.placeIds.has(cmd))next.localPlaceId=this.placeIds.get(cmd)
+    }
     // A reconnect can skip the result screen entirely. Discard the previous
     // round's pending movement and actions even if the rematch is active.
     if(prev&&active(prev)&&(!active(next)||prev.round!==next.round)){
@@ -209,7 +224,7 @@ export class CloudRoom {
     this.receive(next)
     if(data.warning)this.notify(data.warning)
     else if(attempt>=2)this.notify('连接已恢复')
-    const flush=this.commands.length&&(!active(next)||this.commands.some(cmd=>cmd.type==='chat'))
+    const flush=this.commands.length&&(!active(next)||this.commands.some(urgent))
     const delay=flush?0:cadence(next)
     this.schedule(Math.max(0,delay-(performance.now()-started)))
   }

@@ -2,7 +2,7 @@ import { world, shapes, standing } from './world.mjs';
 import { detailBoxes, floorTile } from './surfaces.mjs';
 import { validPaint } from './paint.mjs';
 import { coverage } from './camouflage.mjs';
-import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement,releasePoint,supportFace,restoreSupport } from './space.mjs';
+import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement,releasePoint,supportFace,restoreSupport,poseBounds,bodyYaw } from './space.mjs';
 import {direction,scaled} from './contact.mjs';
 import { scatter } from './shotgun.mjs';
 
@@ -74,46 +74,114 @@ function player(id,name,bot=false) {
 function obstacle({x,y,z,w,h,d,color}) {
   return {x0:x-w/2,x1:x+w/2,y0:y-h/2,y1:y+h/2,z0:z-d/2,z1:z+d/2,color};
 }
-// A blocked diagonal can still move along the free axis under a shelf.
-// Return false only when the figure has reached the edge or moved away.
+
+// On a wall the horizontal distance into the surface becomes distance up
+// it. Direct placement points the camera into the wall, so W used to
+// produce a zero vector. Looking away and walking out still lets go.
 function slide(p,boxes,dx,dz){
-  const ceiling=p.pin==='y-',n=p.normal||direction(p.pin)
-  const normal=n.x*dx+n.z*dz
-  if(!ceiling&&normal>EPS)return false
-  const pose=size(p)
-  const attempt=(x,z)=>{
-    const travel={x,y:ceiling?-(x*n.x+z*n.z)/n.y:0,z}
-    if(!fits(boxes,p.x,p.y,p.z,pose,travel))return 'blocked'
-    const next=scaled(p,travel,1)
+  const pose=size(p),n=p.normal||direction(p.pin)
+  let across,along
+  if(p.pin==='y-'){
+    across={x:dx,y:-dx*n.x/n.y,z:0}
+    along={x:0,y:-dz*n.z/n.y,z:dz}
+  }else{
+    const h=Math.hypot(n.x,n.z),x=n.x/h,z=n.z/h
+    const facing=x*Math.sin(p.yaw)+z*Math.cos(p.yaw)
+    const up=-(x*dx+z*dz),side=z*dx-x*dz
+    if(facing<0&&up< -EPS)return false
+    across={x:z*side,y:0,z:-x*side}
+    along={x:-x*n.y*up,y:h*up,z:-z*n.y*up}
+  }
+  const travel=scaled(across,along,1)
+  const attempt=step=>{
+    if(!fits(boxes,p.x,p.y,p.z,pose,step))return 'blocked'
+    const next=scaled(p,step,1)
     if(!supportFace(boxes,{...p,...next},pose))return 'edge'
     Object.assign(p,next)
+    p.moving=true
     return 'moved'
   }
-  if(!ceiling){
-    const scale=normal/(n.x*n.x+n.z*n.z)
-    dx-=scale*n.x;dz-=scale*n.z
+  const result=attempt(travel)
+  if(result!=='blocked')return result==='moved'
+  // Still accept a diagonal's free component against a shelf or trim.
+  for(const step of [across,along]){
+    if(Math.hypot(step.x,step.y,step.z)>EPS&&attempt(step)==='moved')return true
   }
-  const result=attempt(dx,dz)
-  if(result==='blocked'&&ceiling&&dx&&dz){
-    if(attempt(dx,0)!=='moved')attempt(0,dz)
+  return true
+}
+
+// A pose can fit on a small ledge or between two props where turning or
+// swinging a limb is impossible. Keep its actual heading and sweep that
+// same pose out, with gravity. Never snap to a distant walkable position.
+function moveTight(p,boxes,dx,dz,dt){
+  const s=size(p)
+  function sweep(axis,amount){
+    if(!amount)return 0
+    const step={x:0,y:0,z:0}
+    const clear=d=>{
+      step[axis]=d
+      return fits(boxes,p.x,p.y,p.z,s,step)
+    }
+    let accepted=amount
+    if(!clear(amount)){
+      if(!clear(Math.sign(amount)*Math.min(.00001,Math.abs(amount))))return 0
+      let stop=amount
+      accepted=0
+      for(let i=0;i<18&&Math.abs(accepted-stop)>2*EPS;i++){
+        const mid=(accepted+stop)/2
+        if(clear(mid))accepted=mid
+        else stop=mid
+      }
+    }
+    p[axis]+=accepted
+    return accepted
   }
-  return result!=='edge'
+  const x=sweep('x',dx),z=sweep('z',dz)
+  p.moving=Math.abs(x)+Math.abs(z)>EPS
+  if(p.input.jump&&p.onGround)p.vy=Math.sqrt(2*GRAVITY*1.15)
+  p.input.jump=false
+  const dy=p.vy*dt-GRAVITY*dt*dt/2
+  const blocked=sweep('y',dy)!==dy
+  // A swept envelope near the corner of a curved prop can stop early.
+  // Verify support at the new position before declaring a landing.
+  p.onGround=blocked&&dy<0&&!fits(boxes,p.x,p.y,p.z,s,{x:0,y:-.0001,z:0})
+  const headHit=blocked&&dy>0
+  p.vy=headHit||p.onGround?0:p.vy-GRAVITY*dt
+  if(!headHit&&fits(boxes,p.x,p.y,p.z,shapes[p.shape]||standing)){
+    delete p.tight
+    if(p.moving)p.bodyYaw=p.yaw
+  }
 }
 
 // Sweep each axis separately, so even a thin shelf can stop a fast fall and
 // diagonal movement slides along furniture. A transformation uses the same bounds.
 function move(p,boxes,dx,dz,dt) {
-  if(p.role==='hider'&&p.pin){
+  if((p.placementId||p.pin||p.tight)&&p.onGround&&!dx&&!dz&&!p.input.jump){
+    p.moving=false
+    return
+  }
+  if(p.role==='hider'&&(p.pin||p.tight)){
     p.moving=false;
-    if(!dx&&!dz&&!p.input.jump)return;
-    // Slide along walls and undersides without letting the walking animation
-    // swing limbs into the surface. Jump or move away to release.
-    if(!p.input.jump&&p.pin!=='y+'&&slide(p,boxes,dx,dz))return;
-    const point=releasePoint(boxes,p);
-    if(!point){p.input.jump=false;return;}
-    if(p.pin==='y-')p.input.jump=false;
-    Object.assign(p,point);
-    delete p.pin;delete p.normal;
+    if(p.pin){
+      if(!p.input.jump&&p.pin!=='y+'&&slide(p,boxes,dx,dz))return;
+      if(p.pin==='y-')p.input.jump=false;
+      // Give a wall jump enough space to turn, but never teleport across
+      // the coarse bounding boxes of curved furniture to find that space.
+      if(p.input.jump&&p.pin!=='y+'){
+        const point=releasePoint(boxes,p)
+        if(point&&Math.hypot(point.x-p.x,point.y-p.y,point.z-p.z)<=.06)Object.assign(p,point)
+        else{
+          // A tapered surface may widen above us. Give the jump a small
+          // outward step with the fixed pose, even without room to turn.
+          const n=p.normal||direction(p.pin),push=Math.min(dt*2.35,.03)
+          const travel={x:n.x*push,y:0,z:n.z*push}
+          if(fits(boxes,p.x,p.y,p.z,size(p),travel))Object.assign(p,scaled(p,travel,1))
+        }
+      }
+      delete p.pin;delete p.normal;
+      if(!fits(boxes,p.x,p.y,p.z,shapes[p.shape]||standing))p.tight=true
+    }
+    if(p.tight)return moveTight(p,boxes,dx,dz,dt)
   }
   const s=size(p), rx=s.w/2, rz=s.d/2;
   if (p.role==='hider') {
@@ -153,9 +221,17 @@ function move(p,boxes,dx,dz,dt) {
     if (p.y+s.h<=b.y0+EPS) ceiling=Math.min(ceiling,b.y0);
   }
   p.onGround=y<=floor;
-  if (p.onGround) { y=floor; p.vy=0; }
+  if (p.onGround) y=floor;
   if (y+s.h>ceiling) { y=ceiling-s.h; p.vy=0; }
   p.y=y;
+  // At a ledge the walking envelope may touch a prop while the actual
+  // limbs are still in mid-air. Keep falling at the current speed until
+  // the fixed pose makes contact, including between stacked shelves.
+  if(p.placementId&&p.onGround&&floor>EPS&&
+     fits(boxes,x,y,z,poseBounds(s,bodyYaw(p)),{x:0,y:-.0001,z:0})){
+    p.tight=true
+    p.onGround=false
+  }else if(p.onGround)p.vy=0
 }
 
 function fire(game,p,now) {
@@ -543,7 +619,9 @@ export class Game {
       if(msg.yaw!==undefined&&(!Number.isFinite(msg.yaw)||Math.abs(msg.yaw)>1e7))return '无效的摆放朝向';
       const point=placement(this.map,p,msg.eye,msg.dir,msg.yaw);
       if(!point)return '这里放不下，试试其他位置';
-      Object.assign(p,point,{vy:0,onGround:true,moving:false,input:clearInput()});
+      delete p.tight;
+      // Interpolate motion on a surface, never a fresh drop onto it.
+      Object.assign(p,point,{vy:0,onGround:true,moving:false,input:clearInput(),placementId:(p.placementId??0)+1});
       return '';
     }
     if ((this.phase!=='hide'&&this.phase!=='hunt')||!p.hp) return '';
@@ -555,7 +633,14 @@ export class Game {
       if (paint!==undefined&&!validPaint(paint)) return '涂装无效，请重新绘制';
       const point=changePose(this.boxes,p,shapes[shape]||standing);
       if (!point) return '空间不足，移动一点再换姿势';
+      const changed=shape!==p.shape;
       Object.assign(p,point,{shape,color});
+      // A shorter folded limb may no longer be touching the edge below it.
+      if(changed&&p.placementId&&!p.pin&&p.onGround&&p.y>EPS&&
+         fits(this.boxes,p.x,p.y,p.z,poseBounds(shapes[shape]||standing,bodyYaw(p)),{x:0,y:-.0001,z:0})){
+        p.tight=true;
+        p.onGround=false;
+      }
       if (paint==='') delete p.paint;
       else if (paint!==undefined) p.paint=paint;
       return '';
@@ -685,6 +770,7 @@ export function predictPlayer(p,map,input,dt) {
   if(p.role==='hider')prediction.bodyYaw??=p.yaw;
   step({players:[prediction],boxes:level(map).boxes,walk:level(map).walk,phase:'hunt'},dt,0);
   const {input:ignored,...next}=prediction;
+  if (!next.tight)delete p.tight;
   if (!next.pin){delete p.pin;delete p.normal;}
   return Object.assign(p,next);
 }
