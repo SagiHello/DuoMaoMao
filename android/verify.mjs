@@ -21,6 +21,10 @@ assert.ok(css.includes('assets/cover.webp')&&html.includes('assets/title.webp'))
 assert.ok(!html.includes('assets/cover.png')&&!css.includes('assets/cover.png'))
 assert.ok(!html.includes('<base'))
 assert.ok(js.includes('duoBack'))
+for(const id of ['chatButton','chatPanel','chatInput','chatSend','spectate']){
+  assert.ok(html.includes('id="'+id+'"')&&js.includes(id),id)
+}
+assert.ok(js.includes('chatAfter')&&js.includes('spectateCount'))
 for(const url of ['https://sagihello.github.io','https://duomaomao-3d.rosyflour256.chatgpt.site/api/room']){
   assert.ok(java.includes(url)&&js.includes(url),url)
 }

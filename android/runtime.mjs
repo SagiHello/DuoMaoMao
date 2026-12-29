@@ -22,14 +22,14 @@ if (!String.prototype.replaceAll) {
 window.duoBack = () => {
   const dialog = document.getElementById('dialog')
   const home = document.getElementById('home')
-  if (!dialog.hidden) {
-    if (dialog.querySelector('.outcome')) {
-      dialog.querySelector('[data-action="leave"]').click()
-      return true
-    }
-  } else if (!home.hidden) {
-    return false
+  // A conversation can overlay the score sheet. Back must dismiss the
+  // conversation first, without triggering the sheet's room exit action.
+  const chatting = document.querySelector('#chatPanel:not([hidden])')
+  if (!chatting && !dialog.hidden && dialog.querySelector('.outcome')) {
+    dialog.querySelector('[data-action="leave"]').click()
+    return true
   }
+  if (!chatting && dialog.hidden && !home.hidden) return false
   document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', code:'Escape', bubbles:true}))
   return true
 }

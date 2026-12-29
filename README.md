@@ -2,17 +2,17 @@
 
 2–8 人的 3D 捉迷藏游戏。支持电脑浏览器和触屏，使用 WebGL 绘制场景。
 
-**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[下载 Android 安装包](https://github.com/SagiHello/DuoMaoMao/releases/download/android-v1.0.0/DuoMaoMao-1.0.0.apk)　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
+**[在 GitHub Pages 上开始游戏](https://sagihello.github.io/DuoMaoMao/)**　·　[下载 Android 安装包](https://github.com/SagiHello/DuoMaoMao/releases/download/android-v1.1.0/DuoMaoMao-1.1.0.apk)　·　[备用入口](https://duomaomao-3d.rosyflour256.chatgpt.site/)
 
 ![躲猫猫游戏菜单](docs/menu.jpg)
 
 ## 安卓安装
 
-使用 Android 8.0 或更高版本，在手机上打开 [Android 1.0.0 发布页](https://github.com/SagiHello/DuoMaoMao/releases/tag/android-v1.0.0)，下载并打开 `DuoMaoMao-1.0.0.apk`。如果系统要求授权，只允许本次用来打开安装包的浏览器或文件管理器安装应用。安装后可以撤回该权限。
+使用 Android 8.0 或更高版本，在手机上打开 [Android 1.1.0 发布页](https://github.com/SagiHello/DuoMaoMao/releases/tag/android-v1.1.0)，下载并打开 `DuoMaoMao-1.1.0.apk`。如果系统要求授权，只允许本次用来打开安装包的浏览器或文件管理器安装应用。安装后可以撤回该权限。
 
 - 游戏内置场景、模型和人机练习，安装后可离线练习。3D 画面需要支持 WebGL 的 Android System WebView，请保持其为较新版本。
 - 联机时安卓玩家和网页玩家使用同一个房间服务。若邀请链接仍在浏览器中打开，也可以在 App 的「加入房间」里输入六位房间号。
-- 支持横竖屏和系统返回键。游戏中按返回键可收起取色工具或打开游戏菜单，退出对局时会请求确认。
+- 支持横竖屏和系统返回键。聊天时按返回键先关闭聊天面板。游戏中按返回键可收起取色工具或打开游戏菜单，退出对局时会请求确认。
 - [构建与签名说明](android/README.md)
 
 ## 公网联机
@@ -22,6 +22,13 @@
 - 允许不同 Wi-Fi 或蜂窝网络的玩家一起玩。拿到房间链接或号码的人都能在开局前加入，请只分享给参与者。
 - 开局后不接受新玩家。请保持页面打开。退出对局需确认，刷新或关闭页面会直接离开。若离开消息未送达，对局中连续 5 秒没有收到某位玩家的消息时，其他玩家会收到连接异常提示。超过 15 秒仍未恢复时，公网服务会在下一次房间同步时判定掉线。大厅和结算时的超时时间为 35 秒。最后一位真人离开时房间关闭。
 - GitHub Pages 和备用入口共用同一套房间服务，可以互相加入。本地服务器的房间独立运行。
+
+## 聊天与观战
+
+- **房间聊天**　在联机大厅、躲藏阶段、搜寻阶段、观战和结算页，点聊天气泡或按 T 打开聊天，按回车或点「发送」发言。对局中发送后会自动回到游戏，按 Esc 可收起聊天并保留草稿。打字时会停下角色，倒计时照常继续。人机练习没有聊天。
+- **消息可见范围**　同一房间的所有玩家都能看到消息，包括另一阵营和观战者。每条最多 80 个字符，只显示入房后最近 30 条消息。退出会清空本机记录，重新加入也看不到此前的聊天。不要发送个人隐私或泄露队友藏身位置。
+- **同阵营观战**　被淘汰后自动跟随存活队友的视角。按 Q / E 或点观战栏两侧的按钮切换，拖动可临时自由观察。队友离开或被淘汰时会自动换人，只剩一名队友时隐藏切换按钮，没有存活队友时结束观战。
+- **更新客户端**　网页刷新后生效。Android 用户请覆盖安装 1.1.0 版，旧版内置页面没有聊天功能。
 
 ## 本地启动与离线练习
 
@@ -52,6 +59,8 @@
 | 猎手射击 | 鼠标左键或 F。可按住连续射击 | 右侧准星键 |
 | 变身、还原 | 数字 1–8 变身，0 还原 | 点按底部形状栏 |
 | 取色 | C 或点调色板 | 点调色板 |
+| 房间聊天 | T 打开，回车发送，Esc 收起 | 点聊天气泡，再点发送 |
+| 切换观战队友 | Q 上一位，E 下一位 | 点观战栏左右按钮 |
 | 对局菜单 | 右上角菜单按钮，或释放鼠标后按 Esc | 右上角菜单按钮 |
 
 8 种形状按顺序为正方体、球体、圆柱体、圆锥体、四棱锥、胶囊、圆环、六棱柱。调色板里有常用色、自定义取色器及「场景取色」。选中场景取色后点选家具、墙面或地面，即可使用该物体的材质色。未变身时选色会先变为正方体。
@@ -68,7 +77,7 @@
 
 - `server.mjs` 管理 HTTP、WebSocket 和房间。`public/engine.mjs` 处理规则、碰撞、命中和电脑角色，服务端与单人练习共用。
 - `public/world.mjs`、`public/home.mjs` 和 `public/arts.mjs` 定义场景及碰撞体。`public/render.mjs` 负责 Three.js 绘制。
-- `public/index.html`、`public/style.css`、`public/main.mjs` 和 `public/match.mjs` 负责界面与操作。
+- `public/index.html`、`public/style.css`、`public/main.mjs`、`public/match.mjs` 和 `public/chat.mjs` 负责界面与操作。
 - `npm run build` 将浏览器代码打包为 `public/play.js` 并生成根目录的离线入口。修改模块后请重新构建。修改服务器或场景逻辑后还需重启服务。
 - `npm test` 检查规则、边界、遮挡、变身、跳跃和电脑角色。`node --test tests/network.mjs` 在临时本机端口检查多客户端联机，结束时自动关闭测试服务。
 - [主菜单素材与生成提示词](docs/art.md) · [第三方组件许可](docs/credits.txt)

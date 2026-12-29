@@ -67,14 +67,18 @@ let nextId=0;
 function send(client,payload) {
   if (client.readyState===WebSocket.OPEN && client.bufferedAmount<256*1024) {
     client.send(JSON.stringify(payload));
+    return true;
   }
+  return false;
 }
 function error(client,message) { send(client,{type:'error',message}); }
 function update(room,now=Date.now()) {
   for (const [id,client] of room.clients) {
-    const state=room.game.snapshot(id,now);
+    const state=room.game.snapshot(id,now,client.chatAfter);
     if (state.phase==='lobby' && client.local) state.invite=localAddresses()[0];
-    send(client,state);
+    // WebSocket delivery is ordered. If a frame was skipped under backpressure,
+    // keep its messages eligible for the next snapshot.
+    if (send(client,state)) client.chatAfter=room.game.chatId;
   }
 }
 function leave(client) {
@@ -103,6 +107,7 @@ function enter(client,msg) {
     ||(create&&room.game.command(client.id,{type:'setup',map:msg.map}));
   if (denied) return error(client,denied);
   client.room=room;
+  client.chatAfter=undefined;
   room.clients.set(client.id,client);
   rooms.set(room.game.code,room);
   update(room);

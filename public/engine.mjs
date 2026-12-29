@@ -1,6 +1,16 @@
 import { world, shapes } from './world.mjs';
 
 export const HIDE_MS = 120000, HUNT_MS = 180000, SHOT_MS = 360;
+export const CHAT_LIMIT = 80, CHAT_COOLDOWN = 800, CHAT_HISTORY = 30;
+
+// Messages are single-line plain text. Keep emoji joiners and count Unicode
+// code points, not UTF-16 code units. Reject invisible-only submissions.
+export function cleanChat(value) {
+  if (typeof value!=='string') return '';
+  const text=value.replace(/[\s\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ud800-\udfff]+/gu,' ').trim();
+  return /[^\s\u200c\u200d\ufe0f]/u.test(text)?text:'';
+}
+
 const MAPS = ['home','garage','gallery','studio'];
 const BOT_NAMES = ['橘子','小麦','薄荷','可乐','阿布','小熊','山竹'];
 const STICK = {w:0.62,h:1.68,d:0.62};
@@ -347,12 +357,14 @@ export class Game {
     this.endReason='';
     this.round=0;
     this.shots=[];
+    this.chat=[];
     this.sequence=0;
     this.deadline=0;
     this.at=0;
   }
   get humans() { return [...this.players.values()].filter(p=>!p.bot); }
   get bots() { return this.players.size-this.humans.length; }
+  get chatId() { return this.chat.at(-1)?.id??0; }
   join(id,name) {
     if (this.phase!=='lobby') return '本局已开始，请等房主返回大厅';
     if (this.players.has(id)) return '你已在房间中';
@@ -361,7 +373,7 @@ export class Game {
     name=[...name.replace(/[<>\u0000-\u001f\u007f]/g,'').trim()].slice(0,12).join('');
     if (!name) return '请先输入昵称';
     if (this.players.size===8) this.setBots(this.bots-1);
-    this.players.set(id,player(id,name));
+    this.players.set(id,{...player(id,name),chatFloor:this.chatId});
     if (!this.host) this.host=id;
     else this.role='random';
     return '';
@@ -371,6 +383,7 @@ export class Game {
     if (this.host===id) this.host=this.humans[0]?.id||'';
     if (!this.humans.length) {
       this.players.clear();
+      this.chat=[];
       this.reset();
     } else this.checkWin(reason);
   }
@@ -383,7 +396,12 @@ export class Game {
   }
   reset() {
     this.phase='lobby';this.winner='';this.endReason='';this.deadline=0;this.shots=[];
-    for (const [id,p] of this.players) this.players.set(id,player(id,p.name,p.bot));
+    // Joining a room determines chat access. A new round must not restore
+    // earlier messages to late joiners or reset a sender's cooldown.
+    for (const [id,p] of this.players) {
+      const {chatFloor,lastChat}=p;
+      this.players.set(id,{...player(id,p.name,p.bot),chatFloor,lastChat});
+    }
   }
   start(now) {
     this.reset();
@@ -432,6 +450,17 @@ export class Game {
     if (!p||p.bot||!msg||typeof msg!=='object') return '请求无效';
     const {type}=msg;
     if (this.phase==='hide'||this.phase==='hunt') this.tick(now);
+    if (type==='chat') {
+      if (this.code==='000000') return '仅联机房间可以聊天';
+      const text=cleanChat(msg.text);
+      if (!text) return '请输入聊天内容';
+      if ([...text].length>CHAT_LIMIT) return '聊天内容不能超过 '+CHAT_LIMIT+' 个字';
+      if (now-(p.lastChat??-Infinity)<CHAT_COOLDOWN) return '发言太快，请稍后再发';
+      p.lastChat=now;
+      const entry={id:this.chatId+1,from:id,name:p.name,text};
+      this.chat=[...this.chat.slice(1-CHAT_HISTORY),entry];
+      return '';
+    }
     if (['setup','start','skip','lobby'].includes(type)&&id!==this.host) return '仅房主可以操作';
     if (type==='setup') {
       if (this.phase!=='lobby') return '请先返回大厅';
@@ -511,18 +540,24 @@ export class Game {
     }
     this.shots=this.shots.filter(s=>now-s.at<450);
   }
-  snapshot(id,now=Date.now()) {
-    const blind=this.phase==='hide'&&this.players.get(id)?.role==='hunter';
+  snapshot(id,now=Date.now(),chatAfter) {
+    const me=this.players.get(id);
+    const blind=this.phase==='hide'&&me?.role==='hunter';
     const players=[...this.players.values()].map(p=>{
-      const {brain,input,lastShot,...state}=p;
+      const {brain,input,lastShot,chatFloor,lastChat,...state}=p;
       if (blind&&p.role==='hider') return {...playerView(p),role:p.role};
       return state;
     });
     const shots=this.shots.filter(s=>now-s.at<450).map(({at,...shot})=>shot);
     const active=this.phase==='hide'||this.phase==='hunt';
-    return {type:'state',code:this.code,id,host:this.host,map:this.map,bots:this.bots,
+    const state={type:'state',code:this.code,id,host:this.host,map:this.map,bots:this.bots,
       role:this.role,phase:this.phase,remaining:active?Math.max(0,this.deadline-now):0,
       winner:this.winner,endReason:this.endReason,round:this.round,players,shots};
+    if (me&&!me.bot&&this.code!=='000000') {
+      const after=Math.max(me.chatFloor??0,chatAfter??0);
+      if (chatAfter===undefined||this.chatId>after) state.chat=this.chat.filter(m=>m.id>after);
+    }
+    return state;
   }
 }
 

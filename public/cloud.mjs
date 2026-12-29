@@ -26,6 +26,7 @@ export class CloudRoom {
   constructor(receive,notify,failed){
     Object.assign(this,{receive,notify,failed})
     this.seq=0
+    this.chatAfter=0
     this.commands=[]
     this.visibility=()=>{
       if(document.hidden)this.input=null
@@ -55,7 +56,7 @@ export class CloudRoom {
       }
       if(this.commands.length>=20)return this.notify('网络较慢，请稍后再试')
       this.commands.push(msg)
-      if(!active(this.state))this.schedule(0)
+      if(msg.type==='chat'||!active(this.state))this.schedule(0)
     }
   }
 
@@ -77,7 +78,7 @@ export class CloudRoom {
     this.lastInput=input
     const commands=this.commands.splice(0,input?9:10)
     if(input)commands.unshift(input)
-    this.exchange({type:'sync',...this.session,seq:++this.seq,commands},now)
+    this.exchange({type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,commands},now)
   }
 
   async exchange(packet,sentAt=performance.now(),attempt=0){
@@ -111,19 +112,21 @@ export class CloudRoom {
     this.busy=false
     const next=data.state
     if(!sync)this.session={code:next.code,token:data.token}
+    if(next.chat?.length)this.chatAfter=next.chat.at(-1).id
     if(packet.commands?.[0]?.type==='input'){
       next.localInputAt=sentAt
       next.localInput=packet.commands[0]
     }
     if(this.state&&active(this.state)&&!active(next)){
       this.lastInput=this.input=null
-      this.commands.length=0
+      this.commands=this.commands.filter(cmd=>cmd.type==='chat')
     }
     this.state=next
     this.receive(next)
     if(data.warning)this.notify(data.warning)
     else if(attempt>=2)this.notify('连接已恢复')
-    const delay=this.commands.length&&!active(next)?0:cadence(next)
+    const flush=this.commands.length&&(!active(next)||this.commands.some(cmd=>cmd.type==='chat'))
+    const delay=flush?0:cadence(next)
     this.schedule(Math.max(0,delay-(performance.now()-started)))
   }
 

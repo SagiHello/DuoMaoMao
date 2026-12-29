@@ -4,6 +4,7 @@ import {icon as I} from './icons.mjs'
 import {Match} from './match.mjs'
 import {CloudRoom,pagesRoot} from './cloud.mjs'
 import {Lobby,roles} from './lobby.mjs'
+import {RoomChat} from './chat.mjs'
 import {practiceSettings,roomCodeError,memberNotice,outcomeText} from './session.mjs'
 
 const $=id=>document.getElementById(id)
@@ -63,7 +64,7 @@ window.addEventListener('pointerdown',()=>{
 },{passive:true})
 function toast(text,ms=2300){
  clearTimeout(noticeTimer)
- const notice=$('dialogNotice')||$('notice')
+ const notice=$('chatPanel').hidden?$('dialogNotice')||$('notice'):$('notice')
  notice.textContent=text
  notice.hidden=false
  noticeTimer=setTimeout(()=>notice.hidden=true,ms)
@@ -79,6 +80,7 @@ const dialog=$('dialog')
 const screens=document.querySelectorAll('main')
 let beforeDialog
 function show(kind,title,html,cls=''){
+ chat.close()
  if(!modal)beforeDialog=document.activeElement
  modal=kind
  match.menu(true)
@@ -95,6 +97,7 @@ function show(kind,title,html,cls=''){
  }
 }
 function dismiss(){
+ chat.close()
  if(connecting&&modal==='join'){
    if(cloud)disconnectCloud()
    if(ws){ws.onclose=ws.onmessage=ws.onopen=null;ws.close();ws=null;loading(false)}
@@ -168,6 +171,7 @@ function rules(){
  line('Users','组队开局','2–5 人有 1 名猎手，6–8 人有 2 名猎手，其余都是火柴人。房主可添加电脑玩家补位。')+
  line('Box','火柴人有 120 秒躲藏','从 8 种形状中选择伪装，用取色器匹配周围的颜色。跳上家具或藏到桌下，变身时要留出足够空间。')+
  line('Crosshair','猎手有 180 秒搜寻','倒计时结束后猎手才能行动。同一名火柴人累计中 2 枪就会被淘汰。全员被找到则猎手获胜，时间耗尽时只要有人存活，火柴人就赢。')+
+ line('Chat','联机聊天与观战','按 T 或点聊天，全房间都能看到消息。淘汰后自动观战存活队友，按 Q / E 或点左右按钮切换。')+
  '<div class="note">电脑用 WASD 移动，空格跳跃。拖动画面转向，点击锁定鼠标，Esc 释放。左键或 F 射击，1–8 变身，0 还原，C 选色。<br>触屏用左侧摇杆移动，右侧滑动转向，点按按钮操作。</div>'+btn('close','知道了'),'rules')
 }
 function pause(){
@@ -181,6 +185,7 @@ function confirmLeave(){
  show('confirmLeave','确定退出对局吗？','<p>'+warning+'</p>'+btn('close','取消','milk')+btn('leave','确认退出','red','LogOut'))
 }
 function stop(){
+ chat.reset()
  if(cloud)disconnectCloud()
  if(ws){ws.onclose=ws.onmessage=ws.onopen=null;ws.close();ws=null}
  connecting=false;solo=null;room=null
@@ -316,6 +321,7 @@ function receive(snapshot){
    match.receive(room)
  }
  if(!solo){
+   chat.receive(room)
    const message=memberNotice(prev,room)
    if(message)toast(message,3600)
  }
@@ -334,6 +340,12 @@ async function copy(text,success){
 }
 const match=new Match(send,sound,toast,pause)
 const lobby=new Lobby($('lobby'),send)
+const chat=new RoomChat(send,on=>{
+ if(!match.active)return
+ // Stop held inputs immediately on both LAN and public rooms.
+ if(on&&match.playing)send({type:'input',forward:0,right:0,yaw:match.yaw,pitch:match.pitch})
+ match.menu(on)
+})
 const actions={
  name:editName,create:()=>connect(),join:()=>join(),practice:startPractice,rules,close,pause,
  confirmLeave,leave:stop, start:()=>send({type:'start'}),back:()=>send({type:'lobby'}),
@@ -363,6 +375,11 @@ document.addEventListener('click',e=>{
  else match.action(action,value)
 })
 document.addEventListener('keydown',e=>{
+ if(!modal||modal==='end'){
+   const chatting=!chat.panel.hidden
+   chat.keydown(e)
+   if(chatting||!chat.panel.hidden)return
+ }
  if(modal&&e.key==='Tab'){
    const items=dialog.querySelectorAll('input:enabled,button:enabled')
    const first=items[0],last=items[items.length-1]

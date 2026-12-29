@@ -53,6 +53,30 @@
     </div>
   </main>
   <section id="dialog" class="centered" hidden></section>
+  <button id="chatButton" class="row" title="房间聊天 (T)" aria-label="房间聊天" aria-haspopup="dialog" aria-controls="chatPanel" hidden>
+    <i data-icon="Chat"></i><span>聊天</span><kbd>T</kbd><b hidden></b>
+    <span id="chatPreview" role="status" hidden></span>
+  </button>
+  <section id="chatPanel" class="centered" hidden>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="chatTitle" aria-describedby="chatScope">
+      <header class="head row">
+        <h2 id="chatTitle" class="row"><i data-icon="Chat"></i>房间聊天</h2>
+        <span id="chatScope">全房间可见</span>
+        <button id="chatClose" class="round" aria-label="关闭聊天" title="关闭聊天 (Esc)"><i data-icon="X"></i></button>
+      </header>
+      <div id="chatHistory">
+        <div id="chatEmpty"><i data-icon="Chat"></i>和房间里的伙伴打个招呼吧</div>
+        <div id="chatLog" role="log" aria-label="聊天记录" aria-live="polite" tabindex="0"></div>
+      </div>
+      <form id="chatForm">
+        <div class="chatField">
+          <input class="textInput" id="chatInput" aria-label="聊天内容" aria-describedby="chatCount" placeholder="输入消息…" autocomplete="off" maxlength="160" enterkeyhint="send">
+          <span id="chatCount"></span>
+        </div>
+        <button id="chatSend" type="submit" class="push gold" disabled>发送</button>
+      </form>
+    </div>
+  </section>
   <div id="notice" role="status" hidden></div>
   <script src="play.js"></script>
 </body>

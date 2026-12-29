@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
 import {roomRequest} from '../cloud/rooms.mjs'
+import {CloudRoom} from '../public/cloud.mjs'
 
 function simulate(){
  const sql=new DatabaseSync(':memory:')
@@ -20,6 +21,58 @@ function simulate(){
  }
  return {sql,call,db,ctx}
 }
+
+test('cloud: chat follows room membership, retries, compaction and acknowledgements',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'甲'}),{code}=host.state
+ const send=(member,seq,chatAfter,commands=[],at=seq*1000)=>call({
+   type:'sync',code:member.state.code,token:member.token,seq,chatAfter,commands
+ },at)
+ assert.deepEqual(host.state.chat,[])
+ await send(host,1,0,[{type:'chat',text:'此前的消息'}])
+ const guest=await call({type:'join',code,name:'乙'},1100)
+ assert.deepEqual(guest.state.chat,[])
+ const batch=[{type:'chat',text:'你好🙂',from:'伪造',name:'其他人'}]
+ const posted=await send(host,2,1,batch)
+ assert.deepEqual(posted.state.chat,[{id:2,from:host.state.id,name:'甲',text:'你好🙂'}])
+ assert.deepEqual((await send(host,2,1,batch,2500)).state.chat,posted.state.chat)
+ assert.equal((await send(host,3,2)).state.chat,undefined)
+ assert.deepEqual((await send(guest,1,0)).state.chat,posted.state.chat)
+ const bad=await send(guest,2,2,[{type:'chat',text:null}])
+ assert.ok(bad.warning)
+ assert.ok(!bad.error)
+ const reply=await send(guest,3,2,[{type:'chat',text:'谢谢'}])
+ assert.equal(reply.state.chat[0].id,3)
+ assert.equal((await send(host,4,undefined)).state.chat,undefined,'legacy clients do not poll chat')
+ assert.deepEqual((await send(host,5,2)).state.chat,reply.state.chat)
+ const other=await call({type:'create',name:'丙'},5100)
+ assert.equal((await send(other,1,0)).state.chat,undefined)
+ const wrong=await call({type:'sync',code,token:other.token,seq:2,chatAfter:0,commands:batch},5500)
+ assert.ok(wrong.error)
+ assert.equal((await send(host,6,3)).state.chat,undefined)
+})
+
+test('cloud client: acknowledge delivered messages and keep pending chat through game end',async t=>{
+ const before=globalThis.document
+ t.after(()=>{if(before===undefined)delete globalThis.document;else globalThis.document=before})
+ globalThis.document=new EventTarget()
+ const next={phase:'end',chat:[{id:42,name:'某人',from:'other',text:'再来'}]}
+ const room=new CloudRoom(()=>{},assert.fail,assert.fail)
+ room.state={phase:'hunt'}
+ room.schedule=delay=>assert.equal(delay,0)
+ t.mock.method(globalThis,'fetch',async()=>Response.json({state:next}))
+ const pending=room.exchange({type:'sync',seq:1,chatAfter:0,commands:[]})
+ room.send({type:'shoot'})
+ room.send({type:'chat',text:'好'})
+ await pending
+ let packet
+ room.exchange=msg=>{packet=msg}
+ room.sync()
+ assert.equal(packet.chatAfter,42)
+ assert.deepEqual(packet.commands,[{type:'chat',text:'好'}])
+ room.close()
+})
 
 test('cloud: 8 people, no credentials leak, synchronized role allocation and map, no early shot',async()=>{
  const {call}=simulate()

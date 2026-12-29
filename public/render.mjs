@@ -347,8 +347,7 @@ export class View {
   draw(state,focusId,yaw,pitch,dt,t) {
     const me=state.players.find(p=>p.id===focusId)
     if(!me||!this.scene)return
-    const hunter=me.role==='hunter',blind=hunter&&state.phase==='hide'
-    const first=hunter&&focusId===state.id
+    const first=me.role==='hunter',blind=first&&state.phase==='hide'
     const cloud=window.DUO_PUBLIC&&state.code!=='000000'
     const camera=this.camera
     const standing=shapes[me.shape]?.h||1.68

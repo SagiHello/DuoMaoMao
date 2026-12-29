@@ -94,6 +94,7 @@ function packet(data,now){
         event.commands.push({type:cmd.type,yaw:cmd.yaw,pitch:cmd.pitch,forward:cmd.forward,right:cmd.right,jump:cmd.jump===true})
         break
       case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
+      case 'chat':event.commands.push({type:'chat',text:typeof cmd.text==='string'?cmd.text:''});break
       case 'setup':event.commands.push({type:'setup',map:cmd.map,bots:cmd.bots});break
       case 'start':case 'lobby':case 'skip':event.commands.push({type:cmd.type});break
       default:return null
@@ -141,7 +142,10 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
     ctx.waitUntil(compact(db,room,row))
   }
   if(result.error||result.left)return result
-  const state=room.game.snapshot(result.id,room.at)
+  // The acknowledgement affects delivery only, never the replayed game.
+  // Older clients do not request chat, so avoid resending history on every poll.
+  const chatAfter=event.type==='join'?undefined:Number.isSafeInteger(data.chatAfter)?data.chatAfter:Infinity
+  const state=room.game.snapshot(result.id,room.at,chatAfter)
   if(active(room.game)){
     // Do not reveal heartbeat timestamps, session tokens or hidden game data.
     // A short outage can still recover before the actual disconnect deadline.

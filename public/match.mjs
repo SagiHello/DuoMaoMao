@@ -108,13 +108,29 @@ export class Match {
  get controls(){return this.active&&!this.paused&&!this.blind}
  get playing(){return this.controls&&this.me?.hp>0}
  get alone(){return this.state?.code==='000000'}
- spectate(peers=[],next=false){
+ get spectator(){return this.watching?.id??null}
+ get teammates(){
+   if(this.me?.hp!==0||this.state?.phase!=='hunt')return []
+   return this.state.players.filter(p=>p.id!==this.me.id&&p.role===this.me.role&&p.hp>0)
+ }
+ spectate(peers=[],step=0){
    const index=peers.findIndex(p=>p.id===this.spectator)
-   const current=next&&peers.length?peers[(index+1)%peers.length]:peers[index]||peers[0]
+   const position=index<0?0:(index+step+peers.length)%peers.length
+   const current=peers[position]
+   if(current&&current.id!==this.spectator){
+     this.drag=null
+     this.freeLookUntil=0
+     this.yaw=current.yaw
+     this.pitch=current.pitch
+   }
+   // Keep the newest pose, even when the selected teammate hasn't changed.
+   this.watching=current
    const bar=$('spectate')
    const label=current?'观战中 · '+current.name:''
-   this.spectator=current?.id??null
    if(bar.firstElementChild.textContent!==label)bar.firstElementChild.textContent=label
+   const counter=$('spectateCount')
+   const number=peers.length>1?(position+1)+'/'+peers.length:''
+   if(counter.textContent!==number)counter.textContent=number
    bar.lastElementChild.hidden=peers.length<2
    bar.hidden=!current
  }
@@ -143,7 +159,7 @@ export class Match {
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
    const alive=room.players.filter(livingHider)
-   if(!me.hp||this.spectator)this.spectate(!me.hp&&room.phase==='hunt'?alive:[])
+   if(!me.hp||this.spectator)this.spectate(this.teammates)
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
    this.deadline=performance.now()+room.remaining
    if(prior!==room.phase&&room.phase!=='end'){
@@ -210,8 +226,8 @@ export class Match {
    ].map(([key,action])=>'<span><kbd>'+key+'</kbd>'+action+'</span>').join('')
  }
  action(name,v){
-   if(name==='next'){
-     if(this.controls&&this.spectator)this.spectate(this.state.players.filter(livingHider),true)
+   if(name==='prev'||name==='next'){
+     if(this.controls&&this.spectator)this.spectate(this.teammates,name==='prev'?-1:1)
      return
    }
    if(!this.playing)return
@@ -244,12 +260,16 @@ export class Match {
    this.send({type:'shoot',yaw:this.yaw,pitch:this.pitch})
  }
  rotate(dx,dy,isTouch=false){
+   if(this.spectator&&(dx||dy))this.freeLookUntil=performance.now()+1200
    const k=isTouch?.0056:.0032
    this.yaw-=dx*k
    this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.55:-1.22,this.hunter?1.55:.72)
  }
  bind(){
-   $('spectate').innerHTML='<span aria-live="polite"></span><button data-action="next" class="row">切换'+I('ChevronRight')+'</button>'
+   $('spectate').innerHTML='<span aria-live="polite"></span><div class="spectateControls">'+
+     '<button data-action="prev" class="row" aria-label="上一位队友" aria-keyshortcuts="Q" title="上一位队友 (Q)">'+I('ChevronLeft')+'<kbd>Q</kbd></button>'+
+     '<b id="spectateCount"></b>'+
+     '<button data-action="next" class="row" aria-label="下一位队友" aria-keyshortcuts="E" title="下一位队友 (E)"><kbd>E</kbd>'+I('ChevronRight')+'</button></div>'
    // The timer switches between one and two rows and changes size with the viewport.
    const timer=$('time').parentElement
    const noticeLayout=()=>{
@@ -272,8 +292,13 @@ export class Match {
    document.addEventListener('visibilitychange',()=>{if(document.hidden)this.resetInput()})
    window.addEventListener('keyup',e=>keys.delete(e.code))
    window.addEventListener('keydown',e=>{
-     if(!this.controls||e.altKey||e.metaKey||e.ctrlKey)return
-     if(e.target.tagName==='INPUT'||(e.code==='Space'&&e.target.tagName==='BUTTON'))return
+     if(!this.controls||e.defaultPrevented||e.isComposing||e.altKey||e.metaKey||e.ctrlKey)return
+     if(e.target.isContentEditable||['INPUT','TEXTAREA'].includes(e.target.tagName)||(e.code==='Space'&&e.target.tagName==='BUTTON'))return
+     if(this.spectator&&(e.code==='KeyQ'||e.code==='KeyE')){
+       e.preventDefault()
+       if(!e.repeat)this.action(e.code==='KeyQ'?'prev':'next')
+       return
+     }
      keys.add(e.code)
      if(['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault()
      if(e.repeat||!this.playing)return
@@ -365,6 +390,15 @@ export class Match {
        this.send(msg)
      }
    }
-   if(!this.blind)this.view.draw(this.local?.state??this.state,this.me.hp?this.me.id:this.spectator,this.yaw,this.pitch,dt,t/1000)
+   // Follow the team's view between network updates. Dragging or using the
+   // arrow keys briefly overrides it. Take the short path across ±π.
+   if(this.watching&&!this.drag&&t>=this.freeLookUntil){
+     const turn=this.watching.yaw-this.yaw
+     const blend=1-Math.exp(-dt*18)
+     this.yaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*blend
+     this.pitch+=(this.watching.pitch-this.pitch)*blend
+   }
+   const focusId=this.me.hp?this.me.id:this.spectator
+   if(!this.blind&&focusId)this.view.draw(this.local?.state??this.state,focusId,this.yaw,this.pitch,dt,t/1000)
  }
 }
