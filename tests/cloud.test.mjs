@@ -1,3 +1,4 @@
+import {aim} from './aim.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -21,6 +22,31 @@ function simulate(){
  }
  return {sql,call,db,ctx}
 }
+
+test('cloud: placement persists for teammates, stays hidden from hunters and ignores client positions',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'甲'}),{code}=host.state
+ const group=[host]
+ for(const name of ['乙','丙'])group.push(await call({type:'join',code,name}))
+ const sync=(u,seq,commands=[])=>call({type:'sync',code,token:u.token,seq,commands},seq*250)
+ const {state}=await sync(host,1,[{type:'start'}])
+ const byRole=role=>group.filter(u=>state.players.some(p=>p.id===u.state.id&&p.role===role))
+ const [a,b]=byRole('hider'),[hunter]=byRole('hunter')
+ const body=r=>r.state.players.find(p=>p.id===a.state.id)
+ const ray={type:'place',eye:{x:0,y:2,z:4.5},dir:{x:0,y:1,z:0},x:15,y:-1,z:23}
+ const placed=await sync(a,2,[{type:'skin',shape:0},ray])
+ assert.equal(placed.warning,undefined)
+ const p=body(placed)
+ assert.equal(p.pin,'y-')
+ assert.ok(p.y>4.9&&p.y<5)
+ assert.deepEqual([p.x,p.z],[0,4.5])
+ assert.deepEqual(body(await sync(b,3)),p)
+ assert.equal(body(await sync(hunter,4)).pin,undefined)
+ const invalid=await sync(a,5,[{...ray,dir:{x:0,y:5,z:0}}])
+ assert.ok(invalid.warning)
+ assert.deepEqual(body(invalid),p)
+})
 
 test('cloud: chat follows room membership, retries, compaction and acknowledgements',async t=>{
  const {call,sql}=simulate()
@@ -70,8 +96,47 @@ test('cloud client: acknowledge delivered messages and keep pending chat through
  room.exchange=msg=>{packet=msg}
  room.sync()
  assert.equal(packet.chatAfter,42)
+ assert.equal(packet.chatVersion,2)
  assert.deepEqual(packet.commands,[{type:'chat',text:'好'}])
  room.close()
+})
+
+test('cloud: team messages stay private after retries, polling and checkpoint compaction',async t=>{
+ const {call,sql}=simulate()
+ t.after(()=>sql.close())
+ const host=await call({type:'create',name:'甲'}),{code}=host.state
+ assert.equal(host.state.chatVersion,2)
+ const group=[host]
+ for(const name of ['乙','丙','丁'])group.push(await call({type:'join',code,name}))
+ const sync=(u,seq,at,commands=[],chatVersion=2,chatAfter=0)=>call({
+   type:'sync',token:u.token,code,seq,chatVersion,chatAfter,commands
+ },at)
+ const {state}=await sync(host,1,200,[{type:'start'}])
+ const byRole=role=>group.filter(u=>state.players.some(p=>p.id===u.state.id&&p.role===role))
+ const [a,b,c]=byRole('hider'),[enemy]=byRole('hunter')
+ const cmd={type:'chat',channel:'team',text:'仅火柴人',round:state.round,role:'hunter',audience:[enemy.state.id]}
+ const posted=await sync(a,2,400,[cmd])
+ assert.deepEqual(posted.state.chat,[{id:1,channel:'team',from:a.state.id,name:state.players.find(p=>p.id===a.state.id).name,text:'仅火柴人'}])
+ assert.deepEqual((await sync(a,2,1300,[cmd])).state.chat,posted.state.chat)
+ assert.equal((await sync(c,2,1400,[],1)).state.chat,undefined,'an old UI cannot represent team scope')
+ assert.deepEqual((await sync(b,2,1500)).state.chat,posted.state.chat)
+ assert.ok(!JSON.stringify(await sync(enemy,2,1700,[],2,-1)).includes('仅火柴人'))
+ assert.match((await sync(a,3,1800,[{...cmd,round:0}])).warning,/回合/)
+ assert.match((await sync(b,3,1900,[{...cmd,channel:'dead',hp:0}])).warning,/频道/)
+ assert.equal((await sync(b,4,2000,[],2,1)).state.chat,undefined)
+ // An already-eliminated member sends a legacy packet without a channel.
+ // Simulate the kill in a compacted checkpoint, independent of map geometry.
+ const snapshot=JSON.parse(sql.prepare('SELECT snapshot FROM rooms WHERE code=?').get(code).snapshot)
+ for(const p of snapshot.game.players)if([a.state.id,b.state.id].includes(p.id))p.hp=0
+ snapshot.game.phase='hunt'
+ sql.prepare('UPDATE rooms SET snapshot=? WHERE code=?').run(JSON.stringify(snapshot),code)
+ const dropped=await sync(b,5,2400,[{...cmd,channel:'all',hp:2}])
+ assert.match(dropped.warning,/淘汰/)
+ const legacy=await sync(a,4,2600,[{type:'chat',text:'淘汰后发言'}],1)
+ assert.deepEqual(legacy.state.chat.map(m=>m.text),['淘汰后发言'])
+ const watch=await sync(b,6,2800)
+ assert.deepEqual(watch.state.chat.map(m=>m.channel),['dead'])
+ for(const u of [c,enemy])assert.ok(!JSON.stringify(await sync(u,3,3000)).includes('淘汰后发言'))
 })
 
 test('cloud: 8 people, no credentials leak, synchronized role allocation and map, no early shot',async()=>{
@@ -111,7 +176,8 @@ test('cloud: movement, lock, sequential shots, idempotent retry, rematch and cle
    await sync(hider,seq,[],t)
    await sync(hunter,seq++,[],t)
  }
- const shoot=[{type:'shoot',yaw:0,pitch:0}]
+ const pose=(await sync(hider,seq++,[],120098)).state.players
+ const shoot=[aim(pose.find(p=>p.role==='hunter'),pose.find(p=>p.role==='hider'))]
  const blocked=await sync(hunter,seq++,shoot,120099)
  assert.equal(blocked.state.phase,'hide')
  assert.equal(blocked.state.shots.length,0)

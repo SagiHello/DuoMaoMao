@@ -1,4 +1,4 @@
-import {Game} from './engine.mjs'
+import {Game,CHAT_VERSION} from './engine.mjs'
 import {maps} from './world.mjs'
 import {icon as I} from './icons.mjs'
 import {Match} from './match.mjs'
@@ -169,10 +169,10 @@ function rules(){
  const line=(icon,title,desc)=>'<div class="line"><div class="badge">'+I(icon)+'</div><div><h3>'+title+'</h3><p>'+desc+'</p></div></div>'
  show('rules','玩法说明',
  line('Users','组队开局','2–5 人有 1 名猎手，6–8 人有 2 名猎手，其余都是火柴人。房主可添加电脑玩家补位。')+
- line('Box','火柴人有 120 秒躲藏','从 8 种形状中选择伪装，用取色器匹配周围的颜色。跳上家具或藏到桌下，变身时要留出足够空间。')+
+ line('Box','火柴人有 120 秒躲藏','小人只有茶杯大。选好姿势和颜色，点「摆放」把自己藏到架子上、墙面或天花板。空间要容得下整个身体，移动或跳跃就会脱离。')+
  line('Crosshair','猎手有 180 秒搜寻','倒计时结束后猎手才能行动。同一名火柴人累计中 2 枪就会被淘汰。全员被找到则猎手获胜，时间耗尽时只要有人存活，火柴人就赢。')+
- line('Chat','联机聊天与观战','按 T 或点聊天，全房间都能看到消息。淘汰后自动观战存活队友，按 Q / E 或点左右按钮切换。')+
- '<div class="note">电脑用 WASD 移动，空格跳跃。拖动画面转向，点击锁定鼠标，Esc 释放。左键或 F 射击，1–8 变身，0 还原，C 选色。<br>触屏用左侧摇杆移动，右侧滑动转向，点按按钮操作。</div>'+btn('close','知道了'),'rules')
+ line('Chat','联机聊天与观战','按 T 或点聊天，选择全体或同阵营。淘汰后只能与其他淘汰玩家聊天，按 Q / E 或点左右按钮切换队友视角。')+
+ '<div class="note">电脑用 WASD 移动，空格跳跃。拖动画面转向，点击锁定鼠标，Esc 释放。左键或 F 射击，Z 放大。1–8 换姿势，0 站立，C 选色，R 摆放。<br>触屏用左侧摇杆移动，右侧滑动转向，点按按钮操作。</div>'+btn('close','知道了'),'rules')
 }
 function pause(){
  if(!room||!['hide','hunt'].includes(room.phase))return
@@ -233,6 +233,7 @@ if(online)window.addEventListener('pagehide',()=>{
 function connect(code){
  if(connecting)return
  const entry=code?{type:'join',name:nickname,code}:{type:'create',name:nickname,map:selectedMap}
+ entry.chatVersion=CHAT_VERSION
  if(online){
    loading(true)
    cloud=new CloudRoom(state=>{

@@ -1,4 +1,5 @@
 import {icon as I} from './icons.mjs'
+import {Flight} from './flight.mjs'
 import {View} from './render.mjs'
 import {shapes} from './world.mjs'
 import {SHOT_MS,predictPlayer} from './engine.mjs'
@@ -8,20 +9,25 @@ const canvas=$('world'),keys=new Set()
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n))
 const two=i=>String(i).padStart(2,'0')
 const livingHider=p=>p.role==='hider'&&p.hp>0
+// A profile or front view of each folded pose. Slot 0 is the standing figure.
 const formPaths=[
- '<path d="M12 3l9 5v9l-9 5-9-5V8zM3 8l9 5 9-5M12 13v9"/>',
- '<circle cx="12" cy="12" r="9"/><path d="M6 10q1-4 5-4"/>',
- '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/>',
- '<path d="M12 2L3 18a9 3 0 0 0 18 0zM3 18q9-5 18 0"/>',
- '<path d="M12 2L2 17l12 5 8-6zM12 2l2 20"/>',
- '<rect x="6" y="2" width="12" height="20" rx="6"/><path d="M9 9V8q0-3 3-3"/>',
- '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4.8"/>',
- '<path d="M2 7l5-4h10l5 4v11l-5 4H7l-5-4zM2 7l5 4h10l5-4M7 11v11M17 11v11"/>'
+ [12,4,'M12 8v6m-6-2 6-4 6 4M8 21l4-7 4 7'],
+ [14,5,'M15 9l3 9H12l-4-7-4 8M15 10l-4 3-5 1'],
+ [12,5,'M12 9v8M4 13l5-4h6l5 4M12 17l-6-2-2 3 5 2h6l5-2-2-3-6 2'],
+ [11,4,'M12 8l2 7v5h7M14 15l-8-1-2 6M12 8l-3 3H5m7-3 4 1 2 4'],
+ [5,11,'M9 13l6 1 6-1M10 13l-3 4H2M15 14l3 3h4'],
+ [5,14,'M9 15l7 3-2-7-8-4M16 18l4-8-8-3M9 15l-1-5'],
+ [5,13,'M9 10l6-2 4 5 2 5M9 10l1 5-3 4M15 8l-1 6 3 4'],
+ [12,5,'M12 9v9H2m10 0h10M4 7l8 4 8-4'],
+ [12,18,'M5 21v-5l7-3 7 3v5M12 13V9L6 3m6 6 6-6']
 ]
-const formIcon=i=>'<svg viewBox="0 0 24 24" class="icon" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">'+formPaths[i]+'</svg>'
-const colors=['#edb671','#f8efd9','#dbdfe4','#81929c','#364654','#181b28','#fd6651','#ffbf38','#85ce61','#31b5ac','#3b81db','#ab7fc5']
+function formIcon(i){
+ const [x,y,path]=formPaths[i+1]
+ return '<svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><circle cx="'+x+'" cy="'+y+'" r="2.9" fill="currentColor"/><path d="'+path+'" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></svg>'
+}
+const colors=['#edb671','#ffffff','#dbdfe4','#81929c','#364654','#181b28','#fd6651','#ffbf38','#85ce61','#31b5ac','#3b81db','#ab7fc5']
 function toolBar(){
- const slots=[{name:'火柴人'},...shapes].map(({name},i)=>'<button class="slot" aria-label="'+name+' ('+i+')" title="'+name+' ('+i+')" data-action="shape" data-value="'+(i-1)+'">'+(i===0?I('Footprints'):formIcon(i-1))+'<b>'+i+'</b></button>').join('')
+ const slots=[{name:'火柴人'},...shapes].map(({name},i)=>'<button class="slot" aria-label="'+name+' ('+i+')" title="'+name+' ('+i+')" data-action="shape" data-value="'+(i-1)+'">'+formIcon(i-1)+'<b>'+i+'</b></button>').join('')
  const palette=colors.map(c=>'<button data-action="color" data-value="'+c+'" style="background:'+c+'" title="'+c+'"></button>').join('')
  $('toolbar').innerHTML='<div class="row bar">'+slots+'<button title="选择颜色 (C)" data-action="palette" class="slot" id="colorBtn">'+I('Palette')+'<b>C</b></button></div><div id="picker" hidden><div class="row"><h3>伪装颜色</h3><button data-action="palette" title="收起">'+I('X')+'</button></div><div class="colors">'+palette+'</div><div class="row pickerTools"><label class="row"><input type="color" id="custom" aria-label="自定义颜色">自定义</label><button class="row" data-action="pipette">'+I('Pipette')+'场景取色</button></div></div>'
 }
@@ -52,6 +58,7 @@ export class Match {
    this.stick={x:0,z:0}
    this.drag=null
    this.jump=false
+   this.lift=0
    this.firing=false
    this.lastInput=0
    $('pad').firstElementChild.style.transform=''
@@ -96,12 +103,26 @@ export class Match {
    if(document.pointerLockElement)document.exitPointerLock()
  }
  cancelTool(){
-   const was=this.picking||!$('picker').hidden
+   const was=this.picking||this.flight||this.scoped||!$('picker').hidden
+   if(this.flight){
+     this.flight=null
+     this.view.preview()
+     $('placing').hidden=true
+     $('hud').classList.remove('placing')
+     this.resetInput()
+     this.hints()
+   }
+   if(this.scoped)this.scope(false)
    this.picking=false
    $('picker').hidden=true
    canvas.classList.remove('sample')
    if(was)$('notice').hidden=true
    return was
+ }
+ scope(on){
+   this.scoped=on
+   this.view.zoom(on)
+   $('scope').setAttribute('aria-pressed',String(on))
  }
  get hunter(){return this.me?.role==='hunter'}
  get blind(){return this.hunter&&this.state?.phase==='hide'}
@@ -158,6 +179,7 @@ export class Match {
    this.state=room
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
+   if(this.flight&&room.phase!=='hide')this.cancelTool()
    const alive=room.players.filter(livingHider)
    if(!me.hp||this.spectator)this.spectate(this.teammates)
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
@@ -165,7 +187,7 @@ export class Match {
    if(prior!==room.phase&&room.phase!=='end'){
      this.sound('start')
      if(this.hunter)this.pitch=-.065
-     if(!this.blind)this.toast(room.phase==='hide'?'你是火柴人，快找地方藏起来！':this.hunter?'搜寻开始，找到所有火柴人！':'猎手出动了，小心！',2600)
+     if(!this.blind)this.toast(room.phase==='hide'?'点「摆放」选择藏身处，或直接移动':this.hunter?'搜寻开始，找到所有火柴人！':'猎手出动了，小心！',2600)
    }
    if(old&&prior&&old.hp>me.hp){
      this.sound('damage')
@@ -198,6 +220,8 @@ export class Match {
      $('blind').hidden=!this.blind
      if(this.blind)$('blind').innerHTML='<div class="waitCard">'+I('Crosshair')+'<h2>你是猎手</h2><p>火柴人正在躲藏，倒计时结束后出发</p><span class="row">'+I('Target')+'同一目标命中两枪即可淘汰</span></div>'
      $('toolbar').hidden=this.hunter||!me.hp
+     $('place').hidden=this.hunter||!me.hp||room.phase!=='hide'
+     $('scope').hidden=!this.hunter||!me.hp||room.phase!=='hunt'
      $('cross').hidden=!this.hunter||this.blind
      $('skip').hidden=!(this.alone&&room.phase==='hide')
      $('hud').classList.toggle('inactive',!me.hp||this.blind)
@@ -219,11 +243,13 @@ export class Match {
  hints(){
    if(!this.state)return
    const locked=!!document.pointerLockElement
-   $('hints').innerHTML=!this.me.hp||this.blind?'':[
+   $('hints').innerHTML=!this.me.hp||this.blind?'':(this.flight?[
+     ['WASD','移动镜头'],['空格 / Shift','升降'],['点击','选点'],['Esc','取消']
+   ]:[
      ['WASD','移动'],['空格','跳跃'],[locked?'Esc':'拖动',locked?'释放鼠标':'转向'],
      ...(locked?[]:[['点击','锁定视角']]),
-     ...(this.hunter?[['左键 / F','射击']]:[['1–8','变身'],['0','还原'],['C','取色']])
-   ].map(([key,action])=>'<span><kbd>'+key+'</kbd>'+action+'</span>').join('')
+     ...(this.hunter?[['左键 / F','射击']]:[['1–8','姿势'],['0','站立'],['C','取色']])
+   ]).map(([key,action])=>'<span><kbd>'+key+'</kbd>'+action+'</span>').join('')
  }
  action(name,v){
    if(name==='prev'||name==='next'){
@@ -231,7 +257,34 @@ export class Match {
      return
    }
    if(!this.playing)return
+   if(this.flight){
+     if(name==='confirmPlace'&&this.flight.ray){
+       const ray=this.flight.ray
+       const {facing,tilt}=this.flight
+       this.cancelTool()
+       this.yaw=facing
+       this.pitch=tilt
+       this.send({type:'place',...ray})
+     }else if(name==='cancelPlace'||name==='place')this.cancelTool()
+     return
+   }
    switch(name){
+     case 'scope':
+       if(this.hunter)this.scope(!this.scoped)
+       break
+     case 'place':
+       if(this.hunter||this.state.phase!=='hide')return
+       this.unlock()
+       this.cancelTool()
+       this.resetInput()
+       this.send({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
+       this.flight=new Flight(this.view,this.state,this.me,this.yaw)
+       $('notice').hidden=true
+       $('hud').classList.add('placing')
+       $('placing').hidden=false
+       canvas.focus({preventScroll:true})
+       this.hints()
+       break
      case 'shape': this.cancelTool();this.send({type:'skin',shape:+v});break
      case 'palette':
        this.unlock()
@@ -241,7 +294,7 @@ export class Match {
        $('custom').value=this.me.color
        break
      case 'color':
-       this.send({type:'skin',color:v,shape:Math.max(0,this.me.shape)})
+       this.send({type:'skin',color:v})
        this.cancelTool()
        break
      case 'pipette':
@@ -261,9 +314,14 @@ export class Match {
  }
  rotate(dx,dy,isTouch=false){
    if(this.spectator&&(dx||dy))this.freeLookUntil=performance.now()+1200
-   const k=isTouch?.0056:.0032
+   const k=(isTouch?.0056:.0032)/(this.scoped?3:1)
+   if(this.flight){
+     this.flight.yaw-=dx*k
+     this.flight.pitch=clamp(this.flight.pitch-dy*k,-1.565,1.565)
+     return
+   }
    this.yaw-=dx*k
-   this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.55:-1.22,this.hunter?1.55:.72)
+   this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.565:-1.4,this.hunter?1.565:1.4)
  }
  bind(){
    $('spectate').innerHTML='<span aria-live="polite"></span><div class="spectateControls">'+
@@ -302,6 +360,9 @@ export class Match {
      keys.add(e.code)
      if(['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault()
      if(e.repeat||!this.playing)return
+     if(e.code==='KeyR'){this.action('place');return}
+     if(this.flight)return
+     if(e.code==='KeyZ')this.action('scope')
      if(e.code==='Space')this.jump=true
      if(e.code==='KeyF')this.shoot()
      if(!this.hunter){
@@ -318,7 +379,7 @@ export class Match {
        else this.toast('请点选墙面、地板或家具')
        return
      }
-     if(this.cancelTool())return
+     if(!this.flight&&!this.scoped&&this.cancelTool())return
      if(document.pointerLockElement){
        if(e.button===0){this.firing=true;this.shoot()}
        return
@@ -339,7 +400,9 @@ export class Match {
    })
    canvas.addEventListener('pointerup',e=>{
      if(!this.drag||this.drag.id!==e.pointerId)return
-     if(this.drag.d<6&&e.button===0&&this.playing&&e.pointerType==='mouse'){
+     if(this.flight&&this.drag.d<6&&e.button===0){
+       this.flight.choose(this.view.selectRay(e.clientX/innerWidth,e.clientY/innerHeight),this.me)
+     }else if(!this.flight&&this.drag.d<6&&e.button===0&&this.playing&&e.pointerType==='mouse'){
        this.shoot()
        try{canvas.requestPointerLock?.()?.catch(()=>{})}catch{}
      }
@@ -349,6 +412,11 @@ export class Match {
      if(this.drag?.id===e.pointerId)this.drag=null
      this.firing=false
    })
+   for(const [id,sign] of [['rise',1],['descend',-1]]){
+     const btn=$(id)
+     btn.onpointerdown=e=>{btn.setPointerCapture(e.pointerId);this.lift=sign}
+     btn.onlostpointercapture=()=>{if(this.lift===sign)this.lift=0}
+   }
    const pad=$('pad')
    function steer(e){
      const b=pad.getBoundingClientRect()
@@ -376,6 +444,12 @@ export class Match {
    if(this.controls){
      const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
      this.rotate(axis('ArrowRight','ArrowLeft')*670*dt,axis('ArrowDown','ArrowUp')*480*dt)
+     if(this.flight){
+       this.flight.move(axis('KeyD','KeyA')+this.stick.x,axis('KeyW','KeyS')+this.stick.z,
+         axis('Space','ShiftLeft')-Number(keys.has('ShiftRight'))+this.lift,dt)
+       this.view.draw(this.state,this.me.id,this.yaw,this.pitch,dt,t/1000,this.flight)
+       return
+     }
      if(this.firing||keys.has('KeyF'))this.shoot()
      if(this.playing&&(t-this.lastInput>32||this.jump)){
        this.lastInput=t

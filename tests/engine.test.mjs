@@ -1,7 +1,8 @@
+import {aim} from './aim.mjs'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game, HIDE_MS, HUNT_MS, SHOT_MS } from '../public/engine.mjs';
-import { maps, shapes, world } from '../public/world.mjs';
+import { maps, shapes, standing, world } from '../public/world.mjs';
 
 function match(n=2,map='home') {
   const g=new Game();
@@ -15,7 +16,7 @@ function roles(g) {
   return [all.find(p=>p.role==='hunter'),all.find(p=>p.role==='hider')];
 }
 function canStand(p,map) {
-  const {w,h,d}=shapes[p.shape]||{w:.62,h:1.68,d:.62};
+  const {w,h,d}=p.role==='hunter'?{w:.62,h:1.68,d:.62}:shapes[p.shape]||standing;
   assert.ok(Math.abs(p.x)+w/2<=10.000001 && Math.abs(p.z)+d/2<=8.000001);
   assert.ok(p.y>=-1e-6 && p.y+h<=5.000001);
   for (const b of world(map).solids) {
@@ -82,7 +83,7 @@ test('two hits are required, shots stop at cover, host can start a fresh round',
   Object.assign(hunter,{x:0,z:5});
   Object.assign(hider,{x:0,z:1});
   g.boxes=[{x0:-1,x1:1,y0:0,y1:2,z0:2,z1:2.1}];
-  const shoot=n=>g.command(hunter.id,{type:'shoot',yaw:0,pitch:0},HIDE_MS+n);
+  const shoot=n=>g.command(hunter.id,aim(hunter,hider),HIDE_MS+n);
   shoot(0);
   assert.equal(g.shots[0].tz,2.1);
   assert.equal(hider.hp,2);
@@ -102,7 +103,7 @@ test('two hits are required, shots stop at cover, host can start a fresh round',
   assert.equal(g.shots.length,0);
 });
 
-test('all eight shapes take hits at their visible surfaces, including a hollow ring',()=>{
+test('all eight folded poses take head and torso hits, not empty space above',()=>{
   assert.equal(shapes.length,8);
   for (const [shape,s] of shapes.entries()) {
     const g=match(),[hunter,hider]=roles(g);
@@ -110,27 +111,27 @@ test('all eight shapes take hits at their visible surfaces, including a hollow r
     Object.assign(hunter,{x:0,z:5});
     Object.assign(hider,{x:0,z:1});
     assert.equal(g.command(hider.id,{type:'skin',shape,color:'#9abcdef'.slice(0,7)},0),'');
-    const target=x=>({type:'shoot',yaw:-Math.atan2(x,4),pitch:Math.atan2(s.h/2-1.48,Math.hypot(x,4))});
-    g.command(hunter.id,target(0),HIDE_MS);
-    if (shape===6) {
-      assert.equal(hider.hp,2);
-      g.command(hunter.id,target(s.w*.36),HIDE_MS+SHOT_MS);
-    }
+    hider.yaw=shape*.72;
+    g.command(hunter.id,{type:'shoot',yaw:0,pitch:0},HIDE_MS);
+    assert.equal(hider.hp,2,'a shot at adult height misses');
+    g.command(hunter.id,aim(hunter,hider),HIDE_MS+SHOT_MS);
     assert.equal(hider.hp,1,s.name);
+    g.command(hunter.id,aim(hunter,hider,2),HIDE_MS+2*SHOT_MS);
+    assert.equal(hider.hp,0,s.name);
   }
 });
 
 test('skin validation, low shelves, walls, jump and landing never allow embedding',()=>{
   const g=match(),[,p]=roles(g);
   const send=(msg,t=0)=>g.command(p.id,msg,t);
-  Object.assign(p,{x:0,z:1});
+  Object.assign(p,{x:0,y:0,z:.5});
   g.boxes=[{x0:-1,x1:1,y0:0,y1:.65,z0:-1,z1:0}];
   assert.ok(send({type:'skin',shape:8}));
   assert.ok(send({type:'skin',color:'red'}));
   assert.ok(send({type:'input',forward:NaN}));
   send({type:'input',forward:1});
   g.tick(250);
-  assert.ok(Math.abs(p.z-.31)<1e-6);
+  assert.ok(Math.abs(p.z-standing.d/2)<1e-6);
   assert.ok(send({type:'skin',shape:1},250));
   send({type:'input',forward:1,jump:true},250);
   g.tick(500);g.tick(625);
@@ -140,14 +141,14 @@ test('skin validation, low shelves, walls, jump and landing never allow embeddin
   assert.ok(Math.abs(p.y-.65)<1e-6);
   assert.equal(p.onGround,true);
   assert.equal(send({type:'skin',shape:0},875),'');
-  g.boxes=[{x0:-1,x1:1,y0:1,y1:1.2,z0:-1,z1:1}];
+  g.boxes=[{x0:-1,x1:1,y0:.1,y1:1.2,z0:-1,z1:1}];
   Object.assign(p,{x:0,z:0,y:0});
   assert.ok(send({type:'skin',shape:-1},875));
   assert.equal(p.shape,0);
   send({type:'input',jump:true},875);
   g.tick(950);
-  assert.ok(p.y+shapes[p.shape].h<=1.000001);
-  p.x=9.63;
+  assert.ok(p.y+shapes[p.shape].h<=.100001);
+  p.x=9.97;
   assert.equal(send({type:'skin',shape:1},950),'');
   assert.ok(p.x+shapes[p.shape].w/2<=10);
 });
@@ -213,11 +214,11 @@ test('two different hunters can share an elimination, and changing form never re
   Object.assign(a,{x:0,z:5});
   Object.assign(b,{x:0,z:6});
   Object.assign(target,{x:0,z:1});
-  g.command(a.id,{type:'shoot',yaw:0,pitch:0},HIDE_MS);
+  g.command(a.id,aim(a,target),HIDE_MS);
   assert.equal(target.hp,1);
   g.command(target.id,{type:'skin',shape:1,color:'#2468ac'},HIDE_MS+1);
   assert.equal(target.hp,1);
-  g.command(b.id,{type:'shoot',yaw:0,pitch:Math.atan2(shapes[1].h/2-1.48,5)},HIDE_MS+2);
+  g.command(b.id,aim(b,target),HIDE_MS+2);
   assert.equal(target.hp,0);
   assert.equal(g.phase,'hunt');
   assert.ok(others.every(p=>p.hp===2));

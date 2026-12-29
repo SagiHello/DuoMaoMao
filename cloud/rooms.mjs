@@ -93,8 +93,18 @@ function packet(data,now){
         if([cmd.forward,cmd.right,cmd.yaw,cmd.pitch].some(x=>x!==undefined&&(!Number.isFinite(x)||Math.abs(x)>1e7)))return null
         event.commands.push({type:cmd.type,yaw:cmd.yaw,pitch:cmd.pitch,forward:cmd.forward,right:cmd.right,jump:cmd.jump===true})
         break
+      case 'place': {
+        const vector=v=>v&&[v.x,v.y,v.z].every(Number.isFinite)?{x:v.x,y:v.y,z:v.z}:null
+        event.commands.push({type:'place',eye:vector(cmd.eye),dir:vector(cmd.dir)})
+        break
+      }
       case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
-      case 'chat':event.commands.push({type:'chat',text:typeof cmd.text==='string'?cmd.text:''});break
+      case 'chat':
+        // Only the requested channel and round cross the wire. Never take
+        // the sender's role, health, identity or recipient list on trust.
+        event.commands.push({type:'chat',text:typeof cmd.text==='string'?cmd.text:'',
+          channel:cmd.channel,round:cmd.round})
+        break
       case 'setup':event.commands.push({type:'setup',map:cmd.map,bots:cmd.bots});break
       case 'start':case 'lobby':case 'skip':event.commands.push({type:cmd.type});break
       default:return null
@@ -145,7 +155,7 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   // The acknowledgement affects delivery only, never the replayed game.
   // Older clients do not request chat, so avoid resending history on every poll.
   const chatAfter=event.type==='join'?undefined:Number.isSafeInteger(data.chatAfter)?data.chatAfter:Infinity
-  const state=room.game.snapshot(result.id,room.at,chatAfter)
+  const state=room.game.snapshot(result.id,room.at,chatAfter,data.chatVersion??1)
   if(active(room.game)){
     // Do not reveal heartbeat timestamps, session tokens or hidden game data.
     // A short outage can still recover before the actual disconnect deadline.

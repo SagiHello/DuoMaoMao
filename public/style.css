@@ -364,6 +364,17 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
 #chatTitle{font-size:1.23em;gap:.43em}
 #chatTitle .icon{color:#116ce3}
 #chatScope{margin-right:auto;color:#49668c;font-size:14px;white-space:nowrap}
+#chatTabs{display:flex;gap:4px;padding:4px;margin:0 14px 12px;border-radius:14px;background:#e1edf9}
+#chatTabs button{flex:1;min-height:39px;font-size:15px;color:#375b80;border-radius:11px;gap:.35em}
+#chatTabs button[aria-pressed=true]{background:#1467d4;color:white;box-shadow:0 2px 4px #0d468638}
+#chatTabs button[data-channel=team][aria-pressed=true]{background:#007464}
+#chatTabs b{font:900 12px/1.55 system-ui;color:white;background:#d12346;border-radius:1em;min-width:1.55em;padding-inline:4px}
+#chatPanel[data-channel=team] #chatTitle .icon,#chatPanel[data-channel=team] #chatScope{color:#007464}
+#chatPanel[data-channel=team] #chatHistory{background:#e1f6f3;border-color:#bce8e3}
+#chatPanel[data-channel=team] .self span{background:#007464;box-shadow:0 2px #005b50}
+#chatPanel[data-channel=dead] #chatTitle .icon,#chatPanel[data-channel=dead] #chatScope{color:#673eaf}
+#chatPanel[data-channel=dead] #chatHistory{background:#eee8fd;border-color:#ddd0f8}
+#chatPanel[data-channel=dead] .self span{background:#673eaf;box-shadow:0 2px #512994}
 #chatHistory{display:flex;flex:1;min-height:0;background:#e5f2ff;border-block:2px solid #ccdef3;position:relative}
 #chatEmpty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.82em;color:#4f7194;font-size:15px;pointer-events:none}
 #chatEmpty .icon{height:3em;width:3em;color:#81add9;stroke-width:2}
@@ -403,6 +414,9 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
  .room .head h2{font-size:1.21em}
  .room .roomcode{font-size:.95em}
  .outcome #chatButton>span{display:none}
+ #chatPanel .head{gap:.35em}
+ #chatTitle{gap:.25em;font-size:16px}
+ #chatScope{font-size:13px}
 }
 @media(max-height:330px){
  #chatPanel{padding:4px}
@@ -411,4 +425,48 @@ kbd{font:800 max(11px,.86em) system-ui;padding:.05em .38em;background:#fbfdff;co
  #chatForm{padding:4px 8px 9px}
  #chatEmpty .icon{display:none}
  #chatLog{padding:6px 12px}
+}
+#chatPanel.compact{padding:3px}
+#chatPanel.compact .head{padding:4px 8px}
+#chatPanel.compact #chatTitle{font-size:16px}
+#chatPanel.compact #chatTabs{padding:2px;margin:0 8px 4px}
+#chatPanel.compact #chatTabs button{min-height:31px;font-size:14px}
+#chatPanel.compact #chatEmpty .icon{display:none}
+#chatPanel.compact #chatHistory{overflow:hidden}
+#chatPanel.compact #chatLog{padding:4px 10px}
+#chatPanel.compact #chatForm{padding:4px 8px 9px}
+
+/* Hiding tools share the same clear space beneath the timer and role. */
+#place,#scope{position:absolute;top:calc(var(--off) + 3.9em + env(safe-area-inset-top));right:calc(var(--off) + env(safe-area-inset-right));min-height:42px;gap:.43em;padding:0 .85em;z-index:2;color:#78ffe7}
+#place>.icon,#scope>.icon{width:1.38em;height:1.38em}
+#hud:has(#skip:not([hidden])) #place{left:calc(var(--off) + env(safe-area-inset-left));right:auto}
+#scope[aria-pressed="true"]{background:#ffe052;border-color:#152447;color:var(--ink)}
+#hud.placing :is(#place,#toolbar,#jump,#skip,#chatButton){display:none}
+#hud.placing #pad{bottom:calc(var(--off) + env(safe-area-inset-bottom))}
+#placing .heightKeys{position:absolute;display:grid;gap:.8em;right:calc(var(--off) + env(safe-area-inset-right));bottom:calc(var(--off) + env(safe-area-inset-bottom))}
+#placing .round{height:clamp(44px,3.3em,62px);width:clamp(44px,3.3em,62px)}
+#descend svg{transform:rotate(180deg)}
+#placeHint,.placeActions{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:clamp(14px,1rem,19px)}
+#placeHint{top:calc(5.5em + env(safe-area-inset-top));padding:.6em 1.14em;background:#082344e8;border-color:#51e6d7;color:#cafff1}
+#placeHint.invalid{color:#fff;border-color:#ff8787;background:#8c2537e6}
+.placeActions{color:var(--ink);bottom:calc(3.65em + env(safe-area-inset-bottom));gap:.9em}
+.placeActions .push{min-height:44px}
+.placeActions button:disabled{opacity:.85;color:#565140}
+#hud #colorBtn{color:var(--ink)}
+#colorBtn .icon{filter:drop-shadow(0 0 1px white) drop-shadow(0 0 1px white)}
+@media(pointer:coarse),(max-width:720px){
+ #place kbd,#scope kbd{display:none}
+ #place,#scope{font-size:14px;top:calc(4.25em + env(safe-area-inset-top))}
+ #hud:has(#skip:not([hidden])) #place{left:calc(10px + env(safe-area-inset-left))}
+}
+@media(pointer:coarse){
+ .placeActions{bottom:calc(16px + env(safe-area-inset-bottom))}
+}
+@media(max-width:550px){
+ #hud.placing #pad{bottom:calc(76px + env(safe-area-inset-bottom))}
+ #placing .heightKeys{bottom:calc(84px + env(safe-area-inset-bottom))}
+ #placeHint{top:calc(4.95em + env(safe-area-inset-top))}
+}
+@media(max-height:460px){
+ #placeHint{top:calc(3.8em + env(safe-area-inset-top));padding:.35em .74em}
 }

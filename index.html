@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#076fe8">
   <title>躲猫猫 · 3D 多人捉迷藏</title>
   <link rel="icon" href="assets/avatar.svg" type="image/svg+xml">
-  <link rel="preload" href="play.js?v=8f448e518233" as="script">
+  <link rel="preload" href="play.js?v=63a804ecb781" as="script">
   <link rel="preload" href="../cloud/web/cover.webp" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
   <style>html:not(.cover-fallback) #backdrop{background-image:url(../cloud/web/cover.webp)}</style>
-  <link rel="stylesheet" href="style.css?v=81dab21393ec" onerror="this.onerror=null;this.href='style.css?v=81dab21393ec&amp;retry=1'">
+  <link rel="stylesheet" href="style.css?v=79e107ae9197" onerror="this.onerror=null;this.href='style.css?v=79e107ae9197&amp;retry=1'">
 </head>
 <body>
   <div id="backdrop"></div>
@@ -50,6 +50,13 @@
       <div id="hints" class="row"></div>
       <div id="spectate" hidden></div>
       <button id="skip" class="row" data-action="skip" hidden><i data-icon="FastForward"></i>提前搜寻</button>
+      <button id="place" class="row hud-panel" data-action="place" title="自由摆放 (R)" hidden><i data-icon="MapPin"></i>摆放<kbd>R</kbd></button>
+      <button id="scope" class="row hud-panel" data-action="scope" aria-pressed="false" title="切换 3 倍瞄准 (Z)" hidden><i data-icon="ScanEye"></i>3×<kbd>Z</kbd></button>
+      <div id="placing" hidden>
+        <div id="placeHint" class="hud-panel" role="status"></div>
+        <div class="heightKeys"><button id="rise" class="round" title="升高 (空格)"><i data-icon="ArrowUp"></i></button><button id="descend" class="round" title="下降 (Shift)"><i data-icon="ArrowUp"></i></button></div>
+        <div class="placeActions row"><button data-action="cancelPlace" class="push milk">取消</button><button id="placeConfirm" data-action="confirmPlace" class="push gold" disabled>确认摆放</button></div>
+      </div>
       <div id="pad"><div></div></div>
       <button id="jump" class="round" data-action="jump" title="跳跃"><i data-icon="ArrowUp"></i></button>
       <button id="fire" class="round" data-action="fire" title="开火"><i data-icon="Crosshair"></i></button>
@@ -63,17 +70,21 @@
   <section id="chatPanel" class="centered" hidden>
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="chatTitle" aria-describedby="chatScope">
       <header class="head row">
-        <h2 id="chatTitle" class="row"><i data-icon="Chat"></i>房间聊天</h2>
-        <span id="chatScope">全房间可见</span>
+        <h2 id="chatTitle" class="row"><i data-icon="Chat"></i><span>房间聊天</span></h2>
+        <span id="chatScope" role="status">全房间可见</span>
         <button id="chatClose" class="round" aria-label="关闭聊天" title="关闭聊天 (Esc)"><i data-icon="X"></i></button>
       </header>
+      <div id="chatTabs" role="group" aria-label="聊天频道" hidden>
+        <button type="button" class="row" data-channel="all" aria-pressed="true"><i data-icon="Users"></i>全体<b hidden></b></button>
+        <button type="button" class="row" data-channel="team" aria-pressed="false"><i data-icon="ShieldCheck"></i>同阵营<b hidden></b></button>
+      </div>
       <div id="chatHistory">
-        <div id="chatEmpty"><i data-icon="Chat"></i>和房间里的伙伴打个招呼吧</div>
+        <div id="chatEmpty"><i data-icon="Chat"></i><span>和房间里的伙伴打个招呼吧</span></div>
         <div id="chatLog" role="log" aria-label="聊天记录" aria-live="polite" tabindex="0"></div>
       </div>
       <form id="chatForm">
         <div class="chatField">
-          <input class="textInput" id="chatInput" aria-label="聊天内容" aria-describedby="chatCount" placeholder="输入消息…" autocomplete="off" maxlength="160" enterkeyhint="send">
+          <input class="textInput" id="chatInput" aria-label="聊天内容" aria-describedby="chatScope chatCount" placeholder="输入消息…" autocomplete="off" maxlength="160" enterkeyhint="send">
           <span id="chatCount"></span>
         </div>
         <button id="chatSend" type="submit" class="push gold" disabled>发送</button>
@@ -97,10 +108,10 @@
         notice.replaceChildren(button)
         button.focus()
       }
-      retry.src='play.js?v=8f448e518233&retry=1'
+      retry.src='play.js?v=63a804ecb781&retry=1'
       document.body.appendChild(retry)
     }
   </script>
-  <script src="play.js?v=8f448e518233" onerror="retryGame()"></script>
+  <script src="play.js?v=63a804ecb781" onerror="retryGame()"></script>
 </body>
 </html>

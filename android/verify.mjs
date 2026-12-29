@@ -21,7 +21,7 @@ assert.ok(css.includes('assets/cover.webp')&&html.includes('assets/title.webp'))
 assert.ok(!html.includes('assets/cover.png')&&!css.includes('assets/cover.png'))
 assert.ok(!html.includes('<base'))
 assert.ok(js.includes('duoBack'))
-for(const id of ['chatButton','chatPanel','chatInput','chatSend','spectate']){
+for(const id of ['chatButton','chatPanel','chatInput','chatSend','chatTabs','spectate','placeConfirm','scope']){
   assert.ok(html.includes('id="'+id+'"')&&js.includes(id),id)
 }
 assert.ok(js.includes('chatAfter')&&js.includes('spectateCount'))

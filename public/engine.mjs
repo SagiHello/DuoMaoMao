@@ -1,7 +1,10 @@
-import { world, shapes } from './world.mjs';
+import { world, shapes, standing } from './world.mjs';
+import { detailBoxes } from './surfaces.mjs';
+import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,playerRay,headCenter,changePose,placement } from './space.mjs';
 
 export const HIDE_MS = 120000, HUNT_MS = 180000, SHOT_MS = 360;
 export const CHAT_LIMIT = 80, CHAT_COOLDOWN = 800, CHAT_HISTORY = 30;
+export const CHAT_VERSION = 2;
 
 // Messages are single-line plain text. Keep emoji joiners and count Unicode
 // code points, not UTF-16 code units. Reject invisible-only submissions.
@@ -11,12 +14,30 @@ export function cleanChat(value) {
   return /[^\s\u200c\u200d\ufe0f]/u.test(text)?text:'';
 }
 
+// A private channel is valid for one side of one round. The server decides
+// membership at send time and checks the viewer again at delivery time.
+function visibleChat(game,me,after,version) {
+  const entries=[];
+  for (const m of game.chat) {
+    if (m.id<=after || (m.audience&&!m.audience.includes(me.id))) continue;
+    const channel=m.channel??'all'; // 1.1 checkpoints held only public messages.
+    if ((channel==='dead')!==(me.hp===0)) continue;
+    if (channel!=='all'&&(game.phase==='lobby'||m.round!==game.round)) continue;
+    // Legacy clients would label a private message as public and could
+    // accidentally reply to the entire room. Never send them team chat.
+    if (channel==='team'&&(m.role!==me.role||version!==CHAT_VERSION)) continue;
+    const {id,from,name,text}=m;
+    const entry={id,from,name,text};
+    if (version===CHAT_VERSION) entry.channel=channel;
+    entries.push(entry);
+  }
+  return entries;
+}
+
 const MAPS = ['home','garage','gallery','studio'];
 const BOT_NAMES = ['橘子','小麦','薄荷','可乐','阿布','小熊','山竹'];
-const STICK = {w:0.62,h:1.68,d:0.62};
-const X = 10, Z = 8, Y = 5, EYE = 1.48, EPS = 1e-6, GRAVITY = 17;
+const EYE = 1.48, GRAVITY = 17;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const size = p => shapes[p.shape] || STICK;
 const validColor = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 const distance = (a,b) => Math.hypot(a.x-b.x, a.z-b.z);
 // An ordered cloud event may be replayed by another Worker before its snapshot
@@ -42,27 +63,33 @@ const clearInput = () => ({forward:0,right:0,jump:false,at:-Infinity});
 
 function player(id,name,bot=false) {
   return { id,name,bot,role:'',x:0,y:0,z:0,yaw:0,pitch:0,hp:2,shape:-1,
-    color:'#ffb638',moving:false,vy:0,onGround:true,input:clearInput(),lastShot:-Infinity };
+    color:'#ffffff',moving:false,vy:0,onGround:true,input:clearInput(),lastShot:-Infinity };
 }
 
 // All positions in the simulation are feet positions. Level solids are centered.
 function obstacle({x,y,z,w,h,d,color}) {
   return {x0:x-w/2,x1:x+w/2,y0:y-h/2,y1:y+h/2,z0:z-d/2,z1:z+d/2,color};
 }
-function fits(boxes,x,y,z,s) {
-  const l=x-s.w/2,r=x+s.w/2,n=z-s.d/2,f=z+s.d/2;
-  if (l < -X-EPS || r > X+EPS || n < -Z-EPS || f > Z+EPS || y < -EPS || y+s.h > Y+EPS) return false;
-  for (const b of boxes) {
-    if (l < b.x1-EPS && r > b.x0+EPS && n < b.z1-EPS && f > b.z0+EPS
-        && y < b.y1-EPS && y+s.h > b.y0+EPS) return false;
-  }
-  return true;
-}
-
 // Sweep each axis separately, so even a thin shelf can stop a fast fall and
 // diagonal movement slides along furniture. A transformation uses the same bounds.
 function move(p,boxes,dx,dz,dt) {
   const s=size(p), rx=s.w/2, rz=s.d/2;
+  if (p.role==='hider') {
+    if(p.pin){
+      if(!dx&&!dz&&!p.input.jump)return;
+      delete p.pin;
+    }
+    boxes=nearby(boxes,p.x,p.z);
+    // Cross small seams and rugs without snapping through a low overhang.
+    if(p.onGround&&(dx||dz)&&!p.input.jump){
+      let step=p.y;
+      for(const b of boxes){
+        if(b.y1<=p.y||b.y1>p.y+.05)continue;
+        if(p.x+dx+rx>b.x0&&p.x+dx-rx<b.x1&&p.z+dz+rz>b.z0&&p.z+dz-rz<b.z1)step=Math.max(step,b.y1);
+      }
+      if(step>p.y&&fits(boxes,p.x,step,p.z,s)&&fits(boxes,p.x+dx,step,p.z+dz,s))p.y=step;
+    }
+  }
   let x=clamp(p.x+dx,-X+rx,X-rx),z=clamp(p.z+dz,-Z+rz,Z-rz);
   if (dx) for (const b of boxes) {
     if (p.y+s.h<=b.y0+EPS || p.y>=b.y1-EPS || p.z+rz<=b.z0+EPS || p.z-rz>=b.z1-EPS) continue;
@@ -92,59 +119,6 @@ function move(p,boxes,dx,dz,dt) {
   p.y=y;
 }
 
-function boxRay(o,d,b) {
-  let near=0,far=Infinity;
-  for (const axis of ['x','y','z']) {
-    const lo=b[axis+'0'], hi=b[axis+'1'];
-    if (Math.abs(d[axis])<1e-9) {
-      if (o[axis]<lo || o[axis]>hi) return Infinity;
-    } else {
-      const a=(lo-o[axis])/d[axis], c=(hi-o[axis])/d[axis];
-      near=Math.max(near,Math.min(a,c));
-      far=Math.min(far,Math.max(a,c));
-      if (near>far) return Infinity;
-    }
-  }
-  return near;
-}
-
-function sceneRay(boxes,o,d) {
-  let t=Infinity;
-  for (const [k,lo,hi] of [['x',-X,X],['y',0,Y],['z',-Z,Z]]) {
-    if (Math.abs(d[k])>1e-9) t=Math.min(t,((d[k]>0?hi:lo)-o[k])/d[k]);
-  }
-  for (const b of boxes) t=Math.min(t,boxRay(o,d,b));
-  return t;
-}
-
-// Narrow phase in normalized shape space. March from the box entry point to
-// avoid hitting the empty corners of a sphere/cone or the hole of a ring.
-function playerRay(p,o,d) {
-  const {w,h,d:depth}=size(p),cy=p.y+h/2;
-  let t=boxRay(o,d,obstacle({x:p.x,y:cy,z:p.z,w,h,d:depth}));
-  if (!Number.isFinite(t) || p.shape<=0) return t;
-  const step=Math.min(w,h,depth)/2;
-  for (let i=0;i<80;i++) {
-    const x=(o.x+d.x*t-p.x)*2/w,y=(o.y+d.y*t-cy)*2/h,z=(o.z+d.z*t-p.z)*2/depth;
-    if (Math.max(Math.abs(x),Math.abs(y),Math.abs(z))>1.001) break;
-    const r=Math.hypot(x,z);
-    let dist;
-    switch (p.shape) {
-      case 1: dist=Math.hypot(x,y,z)-1; break;
-      case 2: dist=r-1; break;
-      case 3: dist=(r-(1-y)/2)*.89; break;
-      case 4: dist=(Math.max(Math.abs(x),Math.abs(z))-(1-y)/2)*.89; break;
-      case 5: dist=Math.hypot(r,Math.max(0,Math.abs(y)*h/w-(h/w-1)))-1; break;
-      case 6: dist=Math.hypot(Math.hypot(x,y)-1+depth/w,z*depth/w)-depth/w; break;
-      case 7: dist=Math.abs(x)+Math.abs(z)*.5-1; break;
-      default: return t;
-    }
-    if (dist<.002) return t;
-    t+=dist*step;
-  }
-  return Infinity;
-}
-
 function shotRay(p) {
   return { x:-Math.sin(p.yaw)*Math.cos(p.pitch), y:Math.sin(p.pitch), z:-Math.cos(p.yaw)*Math.cos(p.pitch) };
 }
@@ -164,8 +138,10 @@ function fire(game,p,now) {
     victim.hp--;
     if (!victim.hp) {victim.moving=false;victim.vy=0;}
     else if (victim.bot) {
-      victim.shape=-1;
-      setGoal(game,victim,true);
+      if(fits(game.boxes,victim.x,victim.y,victim.z,standing)){
+        victim.shape=-1;
+        setGoal(game,victim,true);
+      }
     }
     game.checkWin();
   }
@@ -177,14 +153,14 @@ const levels=new Map();
 function level(map) {
   if (levels.has(map)) return levels.get(map);
   const {solids,objects}=world(map);
-  const boxes=solids.map(obstacle);
+  const boxes=solids.map(obstacle),details=detailBoxes(map);
   const colors=[...boxes,...objects.filter(o=>o.shell).map(obstacle)]
     .filter(b=>validColor(b.color))
     .map(b=>({...b,rgb:parseInt(b.color.slice(1),16)}));
   const grid=new Map();
   for (let i=-19;i<=19;i++) for (let j=-15;j<=15;j++) {
     const x=i/2,z=j/2;
-    if (!fits(boxes,x,0,z,STICK)) continue;
+    if (!fits(boxes,x,0,z,hunterSize)) continue;
     let cover=0,near=1.5,color;
     for (const b of boxes) {
       if (b.y0>1.2 || b.y1<.2) continue;
@@ -199,7 +175,7 @@ function level(map) {
     }
     grid.set(i*100+j,node);
   }
-  const data={boxes,colors,nodes:[...grid.values()]};
+  const data={boxes:details,walk:boxes,colors,nodes:[...grid.values()]};
   levels.set(map,data);
   return data;
 }
@@ -225,7 +201,8 @@ function setGoal(game,p,hide) {
     if (hide) {
       score+=n.cover + (n.color?.length?1:0) - Math.max(0,n.z-4);
       if (nearby.some(q=>distance(n,q.brain?.goal||q)<2)) score-=9;
-      if (!shapes.some(s=>fits(game.boxes,n.x,0,n.z,s))) continue;
+      const y=lowFloor(game.boxes,n.x,n.z,standing);
+      if (!fits(game.boxes,n.x,y,n.z,standing)||!shapes.some(s=>fits(game.boxes,n.x,y,n.z,s))) continue;
     }
     if (score>best) {best=score;goal=n;}
   }
@@ -249,6 +226,10 @@ function botWalk(game,p,dt) {
   while (dest && distance(dest,p)<EPS) {path.pop();dest=path.at(-1);}
   if (!dest) {
     p.moving=false;
+    if (!p.onGround) {
+      move(p,p.role==='hunter'?game.walk:game.boxes,0,0,dt);
+      return;
+    }
     if (p.role==='hider') disguise(game,p);
     else setGoal(game,p,false);
     return;
@@ -256,13 +237,16 @@ function botWalk(game,p,dt) {
   const dx=dest.x-p.x,dz=dest.z-p.z;
   const f=Math.min(1,dt*(p.role==='hunter'?1.67:2.48)/Math.hypot(dx,dz));
   p.yaw=Math.atan2(-dx,-dz);p.pitch=0;
-  move(p,game.boxes,dx*f,dz*f,dt);
-  if (!p.moving) setGoal(game,p,p.role==='hider');
+  move(p,p.role==='hunter'?game.walk:game.boxes,dx*f,dz*f,dt);
+  if (!p.moving) {
+    if(p.role==='hider'&&p.onGround)disguise(game,p);
+    else setGoal(game,p,p.role==='hider');
+  }
 }
 
 function sightLine(game,p,q) {
-  const s=size(q);
-  const dx=q.x-p.x+(q.shape===6?s.w*.37:0),dy=q.y+s.h*.5-(p.y+EYE),dz=q.z-p.z;
+  const target=headCenter(q);
+  const dx=target.x-p.x,dy=target.y-(p.y+EYE),dz=target.z-p.z;
   const dist=Math.hypot(dx,dy,dz);
   const o={x:p.x,y:p.y+EYE,z:p.z};
   if (dist>sceneRay(game.boxes,o,{x:dx/dist,y:dy/dist,z:dz/dist})) return;
@@ -322,9 +306,11 @@ function botHunt(game,p,dt,now) {
   botWalk(game,p,dt);
 }
 
-function spawn(group,p,at,nodes) {
-  const near=closest(nodes.filter(n=>group.every(q=>distance(q,n)>=.9)),at);
+function spawn(group,p,at,game) {
+  const near=closest(game.nodes.filter(n=>group.every(q=>distance(q,n)>=.9)&&
+    (p.role==='hunter'||fits(game.boxes,n.x,lowFloor(game.boxes,n.x,n.z,standing),n.z,standing))),at);
   p.x=near.x;p.z=near.z;
+  if(p.role==='hider')p.y=lowFloor(game.boxes,p.x,p.z,standing);
   group.push(p);
 }
 function step(game,dt,now) {
@@ -338,10 +324,10 @@ function step(game,dt,now) {
     }
     const i=p.input;
     if (now-i.at>650) {i.forward=0;i.right=0;i.jump=false;}
-    const speed=p.role==='hunter'?3.85:p.shape===-1?3.5:2.65;
+    const speed=p.role==='hunter'?3.85:p.shape===-1?2.35:1.1;
     const f=dt*speed/Math.max(1,Math.hypot(i.forward,i.right));
     const c=Math.cos(p.yaw),s=Math.sin(p.yaw);
-    move(p,game.boxes,(c*i.right-s*i.forward)*f,(-s*i.right-c*i.forward)*f,dt);
+    move(p,p.role==='hunter'?game.walk:game.boxes,(c*i.right-s*i.forward)*f,(-s*i.right-c*i.forward)*f,dt);
   }
 }
 
@@ -410,7 +396,7 @@ export class Game {
     this.deadline=now+HIDE_MS;
     this.round++;
     const data=level(this.map);
-    this.nodes=data.nodes; this.boxes=data.boxes;this.colors=data.colors;
+    this.nodes=data.nodes;this.boxes=data.boxes;this.walk=data.walk;this.colors=data.colors;
     const players=shuffled(this.players.values());
     const count=players.length<=5?1:2;
     if (this.humans.length===1 && this.role!=='random') {
@@ -424,11 +410,11 @@ export class Game {
       p.role=i<count?'hunter':'hider';
       if (p.role==='hunter') {
         const x=count===1?0:i===0?-1:1;
-        if (fits(this.boxes,x,0,6.6,STICK)) {p.x=x;p.z=6.6;placed.push(p);}
-        else spawn(placed,p,{x,z:6.6},this.nodes);
+        if (fits(this.walk,x,0,6.6,hunterSize)) {p.x=x;p.z=6.6;placed.push(p);}
+        else spawn(placed,p,{x,z:6.6},this);
       } else {
         const j=i-count;
-        spawn(placed,p,{x:[0,-1.4,1.4,-3,3,0][j],z:j===5?3:4.75},this.nodes);
+        spawn(placed,p,{x:[0,-1.4,1.4,-3,3,0][j],z:j===5?3:4.75},this);
       }
     }
     for (const p of placed) if (p.bot) setGoal(this,p,p.role==='hider');
@@ -452,12 +438,21 @@ export class Game {
     if (this.phase==='hide'||this.phase==='hunt') this.tick(now);
     if (type==='chat') {
       if (this.code==='000000') return '仅联机房间可以聊天';
+      if (msg.round!==undefined&&msg.round!==this.round) return '回合已切换，请重新发送';
+      // A 1.1 client sends no channel. A dead player can never send to
+      // living players, regardless of which client or transport they use.
+      const dead=p.hp===0;
+      const channel=msg.channel===undefined?(dead?'dead':'all'):msg.channel;
+      if (dead&&channel!=='dead') return '已淘汰，只能在淘汰频道发言';
+      if (!dead&&channel!=='all'&&channel!=='team') return '无效的聊天频道';
+      if (channel==='team'&&(this.phase==='lobby'||!p.role)) return '开局后才能使用阵营频道';
       const text=cleanChat(msg.text);
       if (!text) return '请输入聊天内容';
       if ([...text].length>CHAT_LIMIT) return '聊天内容不能超过 '+CHAT_LIMIT+' 个字';
       if (now-(p.lastChat??-Infinity)<CHAT_COOLDOWN) return '发言太快，请稍后再发';
       p.lastChat=now;
-      const entry={id:this.chatId+1,from:id,name:p.name,text};
+      const audience=this.humans.filter(q=>(q.hp===0)===dead&&(channel!=='team'||q.role===p.role)).map(q=>q.id);
+      const entry={id:this.chatId+1,from:id,name:p.name,text,channel,role:p.role,round:this.round,audience};
       this.chat=[...this.chat.slice(1-CHAT_HISTORY),entry];
       return '';
     }
@@ -486,21 +481,27 @@ export class Game {
       if (this.code!=='000000'||this.phase!=='hide'||this.humans.length!==1) return '仅单人练习可以跳过躲藏时间';
       // Finish computer players' walks instead of revealing their spawn points.
       for (const q of this.players.values()) if (q.bot&&q.role==='hider'&&q.shape<0) {
-        q.x=q.brain.goal.x; q.z=q.brain.goal.z; q.brain.path=[];
+        q.x=q.brain.goal.x; q.z=q.brain.goal.z; q.y=lowFloor(this.boxes,q.x,q.z,standing); q.brain.path=[];
         disguise(this,q);
       }
       this.phase='hunt';this.deadline=now+HUNT_MS;
       return '';
     }
     if ((this.phase!=='hide'&&this.phase!=='hunt')||!p.hp) return '';
+    if (type==='place') {
+      if(this.phase!=='hide'||p.role!=='hider')return '只能在躲藏阶段摆放火柴人';
+      const point=placement(this.map,p,msg.eye,msg.dir);
+      if(!point)return '这里放不下，试试其他位置';
+      Object.assign(p,point,{vy:0,onGround:true,moving:false,input:clearInput()});
+      return '';
+    }
     if (type==='skin') {
       if (p.role!=='hider') return '只有火柴人可以变身';
       const {shape=p.shape,color=p.color}=msg;
-      if (!Number.isInteger(shape)||shape< -1||shape>=shapes.length||!validColor(color)) return '请选择有效的形状和颜色';
-      const s=shapes[shape]||STICK;
-      const x=clamp(p.x,-X+s.w/2,X-s.w/2), z=clamp(p.z,-Z+s.d/2,Z-s.d/2);
-      if (!fits(this.boxes,x,p.y,z,s)) return '空间不足，移动一点再变身';
-      Object.assign(p,{x,z,shape,color});
+      if (!Number.isInteger(shape)||shape< -1||shape>=shapes.length||!validColor(color)) return '请选择有效的姿势和颜色';
+      const point=changePose(this.boxes,p,shapes[shape]||standing);
+      if (!point) return '空间不足，移动一点再换姿势';
+      Object.assign(p,point,{shape,color});
       return '';
     }
     if (type==='input'||type==='shoot') {
@@ -540,7 +541,7 @@ export class Game {
     }
     this.shots=this.shots.filter(s=>now-s.at<450);
   }
-  snapshot(id,now=Date.now(),chatAfter) {
+  snapshot(id,now=Date.now(),chatAfter,chatVersion=CHAT_VERSION) {
     const me=this.players.get(id);
     const blind=this.phase==='hide'&&me?.role==='hunter';
     const players=[...this.players.values()].map(p=>{
@@ -554,8 +555,12 @@ export class Game {
       role:this.role,phase:this.phase,remaining:active?Math.max(0,this.deadline-now):0,
       winner:this.winner,endReason:this.endReason,round:this.round,players,shots};
     if (me&&!me.bot&&this.code!=='000000') {
+      state.chatVersion=CHAT_VERSION;
       const after=Math.max(me.chatFloor??0,chatAfter??0);
-      if (chatAfter===undefined||this.chatId>after) state.chat=this.chat.filter(m=>m.id>after);
+      if (chatAfter===undefined||this.chatId>after) {
+        const entries=visibleChat(this,me,after,chatVersion);
+        if (chatAfter===undefined||entries.length) state.chat=entries;
+      }
     }
     return state;
   }
@@ -569,7 +574,7 @@ function playerView(p) {
 // Private server checkpoints. Only snapshot() should ever be sent to a player.
 // The level's deterministic node order lets us omit the entire cyclic graph.
 export function packGame(game) {
-  const {nodes,boxes,colors,players,shots,...state}=game;
+  const {nodes,boxes,walk,colors,players,shots,...state}=game;
   if (nodes) {
     // A lobby can select a different map before start() replaces its old graph.
     for (const [map,data] of levels) if (data.nodes===nodes) state.levelMap=map;
@@ -612,7 +617,8 @@ export function predictPlayer(p,map,input,dt) {
     at:0,forward:clamp(input.forward??0,-1,1),right:clamp(input.right??0,-1,1),
     jump:input.jump===true
   }};
-  step({players:[prediction],boxes:level(map).boxes,phase:'hunt'},dt,0);
+  step({players:[prediction],boxes:level(map).boxes,walk:level(map).walk,phase:'hunt'},dt,0);
   const {input:ignored,...next}=prediction;
+  if (!next.pin) delete p.pin;
   return Object.assign(p,next);
 }

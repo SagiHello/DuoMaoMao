@@ -89,7 +89,7 @@ test('real 2- and 8-player rooms, hiding phase protection, capacity and host mig
   for (let i=0;i<8;i++) {
     const ws=await connect();
     room.push(ws);
-    const state=await request(ws,{type:i?'join':'create',code,name:'玩家'+i});
+    const state=await request(ws,{type:i?'join':'create',code,name:'玩家'+i,chatVersion:2});
     assert.equal(state.players.length,i+1);
     code=state.code;
   }
@@ -104,8 +104,20 @@ test('real 2- and 8-player rooms, hiding phase protection, capacity and host mig
   const indexOf=role=>states.findIndex(s=>s.players.some(p=>p.id===s.id&&p.role===role));
   const hunter=room[indexOf('hunter')];
   const hider=room[indexOf('hider')];
+  // Hunters never see a hider's pose during hide. Confirm channel filtering
+  // by waiting for every client's first chat packet, then an ordered marker.
+  const firstMessages=room.map(ws=>receive(ws,s=>s.chat?.length));
+  const privateFrames=Promise.all(firstMessages);
+  send(hider,{type:'chat',text:'队内讨论',channel:'team',round:states[0].round});
+  await firstMessages[indexOf('hider')];
+  send(hunter,{type:'chat',text:'开始吧',channel:'all',round:states[0].round});
   send(hunter,{type:'shoot'});
   const state=await request(hider,{type:'skin',color:'#facade',shape:5},s=>s.players?.some(p=>p.color==='#facade'));
+  for(const frame of await privateFrames){
+    const me=frame.players.find(p=>p.id===frame.id);
+    if(me.role==='hunter')assert.deepEqual(frame.chat.map(m=>[m.text,m.channel]),[['开始吧','all']]);
+    else assert.deepEqual(frame.chat.map(m=>[m.text,m.channel]),[['队内讨论','team']]);
+  }
   assert.equal(state.shots.length,0);
   const blind=await receive(hunter,msg=>msg.phase==='hide');
   assert.ok(blind.players.filter(p=>p.role==='hider').every(p=>p.shape===-1&&p.x===0&&p.z===0));

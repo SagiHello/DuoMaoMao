@@ -1,7 +1,10 @@
-import {CHAT_COOLDOWN, CHAT_HISTORY, CHAT_LIMIT, cleanChat} from './engine.mjs'
+import {CHAT_COOLDOWN, CHAT_HISTORY, CHAT_LIMIT, CHAT_VERSION, cleanChat} from './engine.mjs'
 
 const $=id=>document.getElementById(id)
 const inPlay=phase=>phase==='hide'||phase==='hunt'
+const channelNames={all:'全体',team:'同阵营',dead:'淘汰'}
+const channelState=()=>({messages:[],draft:'',unread:0})
+const badgeText=n=>n>99?'99+':String(n)
 
 // The server returns only new messages. Keep the log in memory for this
 // membership, including across rematches, never in a shared browser profile.
@@ -15,6 +18,8 @@ export class RoomChat {
     this.input=$('chatInput')
     this.log=$('chatLog')
     this.preview=$('chatPreview')
+    this.tabs=[...$('chatTabs').querySelectorAll('button')]
+    for(const tab of this.tabs)tab.onclick=()=>this.select(tab.dataset.channel)
     this.button.onclick=()=>this.open()
     $('chatClose').onclick=()=>this.close()
     this.panel.onclick=e=>{if(e.target===this.panel)this.close()}
@@ -28,6 +33,7 @@ export class RoomChat {
       if(this.panel.hidden||!viewport)return
       this.panel.style.height=viewport.height+'px'
       this.panel.style.top=viewport.offsetTop+'px'
+      this.panel.classList.toggle('compact',viewport.height<270)
       this.bottom()
     }
     window.visualViewport?.addEventListener('resize',resize)
@@ -42,6 +48,9 @@ export class RoomChat {
     this.cooldown=null
     this.id=null
     this.phase=null
+    this.round=null
+    this.channel='all'
+    this.channels={all:channelState()}
     this.latest=0
     this.input.value=''
     this.log.replaceChildren()
@@ -51,22 +60,95 @@ export class RoomChat {
     this.markRead()
   }
 
+  updateBadges(){
+    let total=0
+    for(const state of Object.values(this.channels))total+=state.unread
+    this.badge.hidden=!total
+    this.badge.textContent=badgeText(total)
+    this.button.setAttribute('aria-label',(this.channel==='dead'?'淘汰频道':'房间聊天')+(total?'，'+total+' 条未读':''))
+    for(const tab of this.tabs){
+      const key=tab.dataset.channel
+      const unread=this.channels[key]?.unread||0
+      const badge=tab.querySelector('b')
+      badge.hidden=!unread
+      badge.textContent=badgeText(unread)
+      tab.setAttribute('aria-label',channelNames[key]+(unread?'，'+unread+' 条未读':''))
+    }
+  }
+
   markRead(){
-    this.unread=0
-    this.badge.hidden=true
-    this.button.setAttribute('aria-label','房间聊天')
+    this.channels[this.channel].unread=0
+    this.updateBadges()
     clearTimeout(this.previewTimer)
     this.preview.hidden=true
     this.preview.textContent=''
   }
 
+  select(key,focus=true){
+    const next=this.channels[key]
+    if(!next)return
+    if(this.channels[this.channel])this.channels[this.channel].draft=this.input.value
+    this.channel=key
+    this.panel.dataset.channel=key
+    const dead=key==='dead'
+    const lobby=this.phase==='lobby'
+    $('chatTitle').querySelector('span').textContent=dead?'淘汰频道':'房间聊天'
+    $('chatScope').textContent=dead?'仅淘汰玩家可见':lobby?'全房间可见':key==='team'?'仅存活队友可见':'全体存活玩家可见'
+    $('chatTabs').hidden=!this.channels.team
+    for(const tab of this.tabs)tab.setAttribute('aria-pressed',String(tab.dataset.channel===key))
+    this.log.setAttribute('aria-label',channelNames[key]+'聊天记录')
+    this.log.replaceChildren()
+    $('chatEmpty').querySelector('span').textContent=dead?'和已淘汰的伙伴聊聊吧':key==='team'?'和队友商量一下战术吧':'和房间里的伙伴打个招呼吧'
+    $('chatEmpty').hidden=!!next.messages.length
+    for(const m of next.messages)this.append(m)
+    this.input.placeholder='发送至'+channelNames[key]+(dead?'频道':'')+'…'
+    this.input.value=next.draft
+    if(!this.panel.hidden)this.markRead()
+    else this.updateBadges()
+    this.count()
+    if(focus)this.input.focus({preventScroll:true})
+    this.bottom()
+  }
+
+  append(m){
+    const row=document.createElement('div')
+    const author=document.createElement('bdi')
+    const body=document.createElement('span')
+    row.className=m.from===this.id?'chatLine self':'chatLine'
+    author.textContent=m.from===this.id?'我':m.name
+    body.textContent=m.text
+    body.dir='auto'
+    row.append(author,body)
+    this.log.append(row)
+    if(this.log.childElementCount>CHAT_HISTORY)this.log.firstElementChild.remove()
+    $('chatEmpty').hidden=true
+  }
+
   receive(room){
-    // Older servers do not understand chat commands. Only enable the UI
-    // when the server advertises support with the first chat array.
-    if(!this.id&&!Array.isArray(room.chat))return
+    // Never send private messages to a legacy server that would broadcast them.
+    if(room.chatVersion!==CHAT_VERSION){
+      if(this.id)this.reset()
+      return
+    }
     this.id=room.id
     const moved=this.phase!==room.phase
+    const dead=room.players.find(p=>p.id===room.id)?.hp===0
+    const team=!dead&&room.phase!=='lobby'
     this.phase=room.phase
+    if(this.round!==room.round||!!this.channels.dead!==dead||!!this.channels.team!==team){
+      // Dying mid-composition, a rematch or returning to the lobby invalidates
+      // private previews, drafts, unread counts and the old log immediately.
+      this.close()
+      this.round=room.round
+      this.input.value=''
+      clearTimeout(this.previewTimer)
+      this.preview.hidden=true
+      this.preview.textContent=''
+      this.channels=dead?{dead:channelState()}:{all:this.channels.all??channelState()}
+      if(!dead)this.channels.all.draft=''
+      if(team)this.channels.team=channelState()
+      this.select(dead?'dead':'all',false)
+    }
     if(moved||!this.button.isConnected){
       this.preview.hidden=true
       if(room.phase==='lobby')document.querySelector('.room .head').lastElementChild.before(this.button)
@@ -80,33 +162,25 @@ export class RoomChat {
     for(const m of room.chat){
       if(m.id<=this.latest)continue
       this.latest=m.id
+      const state=this.channels[m.channel]
+      if(!state)continue
+      state.messages.push(m)
+      if(state.messages.length>CHAT_HISTORY)state.messages.shift()
       const mine=m.from===this.id
-      const row=document.createElement('div')
-      const author=document.createElement('bdi')
-      const body=document.createElement('span')
-      row.className=mine?'chatLine self':'chatLine'
-      author.textContent=mine?'我':m.name
-      body.textContent=m.text
-      body.dir='auto'
-      row.append(author,body)
-      log.append(row)
-      $('chatEmpty').hidden=true
-      if(log.childElementCount>CHAT_HISTORY)log.firstElementChild.remove()
-      if(mine)follow=true
-      if(!this.panel.hidden)continue
-      if(!mine){
-        this.unread++
-        this.badge.hidden=false
-        this.badge.textContent=this.unread>99?'99+':this.unread
-        this.button.setAttribute('aria-label','房间聊天，'+this.unread+' 条未读')
+      if(m.channel===this.channel){
+        this.append(m)
+        if(mine)follow=true
+        if(!this.panel.hidden)continue
       }
-      if(inPlay(room.phase)){
+      if(!mine)state.unread++
+      if(this.panel.hidden&&inPlay(room.phase)){
         clearTimeout(this.previewTimer)
-        this.preview.textContent=author.textContent+'　'+m.text
+        this.preview.textContent='['+channelNames[m.channel]+'] '+(mine?'我':m.name)+'　'+m.text
         this.preview.hidden=false
         this.previewTimer=setTimeout(()=>{this.preview.hidden=true},4200)
       }
     }
+    this.updateBadges()
     if(follow)this.bottom()
   }
 
@@ -148,7 +222,8 @@ export class RoomChat {
   submit(){
     const text=this.count()
     if(this.composing||this.panel.hidden||$('chatSend').disabled)return
-    this.send({type:'chat',text})
+    this.send({type:'chat',text,channel:this.channel,round:this.round})
+    this.channels[this.channel].draft=''
     this.input.value=''
     this.cooldown=setTimeout(()=>{this.cooldown=null;this.count()},CHAT_COOLDOWN)
     this.count()

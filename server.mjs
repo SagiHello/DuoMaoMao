@@ -74,7 +74,7 @@ function send(client,payload) {
 function error(client,message) { send(client,{type:'error',message}); }
 function update(room,now=Date.now()) {
   for (const [id,client] of room.clients) {
-    const state=room.game.snapshot(id,now,client.chatAfter);
+    const state=room.game.snapshot(id,now,client.chatAfter,client.chatVersion);
     if (state.phase==='lobby' && client.local) state.invite=localAddresses()[0];
     // WebSocket delivery is ordered. If a frame was skipped under backpressure,
     // keep its messages eligible for the next snapshot.
@@ -108,6 +108,7 @@ function enter(client,msg) {
   if (denied) return error(client,denied);
   client.room=room;
   client.chatAfter=undefined;
+  client.chatVersion=msg.chatVersion??1;
   room.clients.set(client.id,client);
   rooms.set(room.game.code,room);
   update(room);

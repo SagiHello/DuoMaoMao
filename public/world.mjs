@@ -4,12 +4,7 @@ import {gallery,studio} from './arts.mjs'
 
 export const maps = { home:'家庭', garage:'车库', gallery:'画廊', studio:'雕塑室' }
 const builders = {home,garage,gallery,studio}
-export const shapes = [
-  ['正方体', .73, .73, .73], ['球体', .78, .78, .78],
-  ['圆柱体', .66, .88, .66], ['圆锥体', .8, .91, .8],
-  ['四棱锥', .76, .85, .76], ['胶囊', .54, 1.02, .54],
-  ['圆环', .88, .88, .28], ['六棱柱', .8, .66, .8*Math.sqrt(3)/2]
-].map(([name,w,h,d])=>({name,w,h,d}))
+export {standing,shapes} from './poses.mjs'
 
 const cache = new Map()
 export function world(map){

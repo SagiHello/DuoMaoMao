@@ -1,3 +1,5 @@
+import {CHAT_VERSION} from './engine.mjs'
+
 // The session token lives only in this instance. Only a room number goes in links.
 // Pages serves the browser build from a project subdirectory. Keep invitations
 // on that project, but use the same room service as the original public site.
@@ -78,7 +80,7 @@ export class CloudRoom {
     this.lastInput=input
     const commands=this.commands.splice(0,input?9:10)
     if(input)commands.unshift(input)
-    this.exchange({type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,commands},now)
+    this.exchange({type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,chatVersion:CHAT_VERSION,commands},now)
   }
 
   async exchange(packet,sentAt=performance.now(),attempt=0){

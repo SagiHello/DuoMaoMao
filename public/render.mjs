@@ -1,6 +1,9 @@
 import * as T from 'three'
+import {detailBoxes} from './surfaces.mjs'
+import {sceneRay,nearby,size,fits} from './space.mjs'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
-import {shapes, world} from './world.mjs'
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {shapes, standing, world} from './world.mjs'
 
 const pi=Math.PI, half=pi/2
 const V=(...a)=>new T.Vector3(...a)
@@ -134,19 +137,17 @@ function gun(){
   g.userData.flash=flash
   return g
 }
-function avatar(hunter){
+function hunterAvatar(){
   const g=new T.Group()
   const limbs=[]
   part(g,new T.CapsuleGeometry(.094,.39,6,14),ink,0,.83,0)
-  if(hunter){
-    box(g,0,.887,0,.344,.418,.26,red,.064)
-    box(g,0,.94,-.132,.108,.337,.021,ink)
-    box(g,0,.765,0,.345,.064,.273,ink,.022)
-  }
+  box(g,0,.887,0,.344,.418,.26,red,.064)
+  box(g,0,.94,-.132,.108,.337,.021,ink)
+  box(g,0,.765,0,.345,.064,.273,ink,.022)
   ball(g,0,1.355,0,.322,'#10162a')
   for(const side of [-1,1]) {
     const eye=ball(g,.117*side,1.358,-.287,.088,snow)
-    eye.scale.set(.89,1.41,.46);eye.rotation.z=hunter?side*.4:0
+    eye.scale.set(.89,1.41,.46);eye.rotation.z=side*.4
     ball(g,.117*side,1.36,-.322,.035,ink).scale.set(.85,1.37,.45)
     for(const arm of [false,true]){
       const pivot=new T.Group()
@@ -156,50 +157,75 @@ function avatar(hunter){
       part(pivot,new T.CapsuleGeometry(.057,len,5,12),ink,0,-len*.5,0)
       if(arm){
         ball(pivot,0,-len,0,.086,ink)
-        if(hunter) {
-          pivot.rotation.x=1.11;pivot.rotation.z=-side*.22
-          if(side===1) {
-            const blaster=gun()
-            blaster.scale.setScalar(1.55);blaster.position.set(.04,.897,-.49)
-            g.add(blaster)
-          }
-        } else pivot.rotation.z=side*.22
+        pivot.rotation.x=1.11;pivot.rotation.z=-side*.22
+        if(side===1) {
+          const blaster=gun()
+          blaster.scale.setScalar(1.55);blaster.position.set(.04,.897,-.49)
+          g.add(blaster)
+        }
       } else {
         pivot.rotation.z=side*.06
-        box(pivot,0,-.554,-.057,.183,.17,.318,hunter?red:snow,.077)
+        box(pivot,0,-.554,-.057,.183,.17,.318,red,.077)
         box(pivot,0,-.637,-.055,.189,.066,.326,snow,.028)
       }
       limbs.push({pivot,arm,side})
     }
   }
-  if(hunter) {
-    part(g,new T.SphereGeometry(.345,28,14,0,pi*2,0,1.19),red,0,1.346,0)
-    ball(g,0,1.485,.223,.319,red).scale.set(.86,.091,1)
-    ball(g,0,1.686,0,.044,ink)
-  }
+  part(g,new T.SphereGeometry(.345,28,14,0,pi*2,0,1.19),red,0,1.346,0)
+  ball(g,0,1.485,.223,.319,red).scale.set(.86,.091,1)
+  ball(g,0,1.686,0,.044,ink)
   g.userData.limbs=limbs
   return g
 }
 
-function disguise(p){
-  const g=new T.Group(),{w,h,d}=shapes[p.shape]
-  const geo=[
-    ()=>new RoundedBoxGeometry(w,h,d,2,.025),
-    ()=>new T.SphereGeometry(w/2,32,22),
-    ()=>new T.CylinderGeometry(w/2,w/2,h,32),
-    ()=>new T.ConeGeometry(w/2,h,32),
-    ()=>new T.ConeGeometry(w/Math.SQRT2,h,4).rotateY(pi/4),
-    ()=>new T.CapsuleGeometry(w/2,h-w,12,24),
-    ()=>new T.TorusGeometry((w-d)/2,d/2,16,40),
-    ()=>new T.CylinderGeometry(w/2,w/2,h,6).rotateY(pi/6)
-  ][p.shape]()
-  g.userData.prop=part(g,geo,p.color,0,h/2,0)
+// Folded figures only need one draw call. Keep shoulders and hips as
+// independent pivots on a standing figure for the walk/jump cycle.
+const poseMeshes=new Map()
+function poseMesh(pose){
+  if(poseMeshes.has(pose))return poseMeshes.get(pose)
+  const groups=new Map()
+  for(const {a,b,r,limb} of pose.parts){
+    const key=pose===standing&&limb?limb:'body'
+    if(!groups.has(key))groups.set(key,{at:key==='body'?V():V(...a),bones:[]})
+    const {at,bones}=groups.get(key)
+    const axis=V(...b).sub(V(...a))
+    const mid=V(...a).lerp(V(...b),.5).sub(at)
+    const geo=axis.lengthSq()
+      ? new T.CapsuleGeometry(r,axis.length(),4,12).applyQuaternion(new T.Quaternion().setFromUnitVectors(V(0,1,0),axis.normalize()))
+      : new T.SphereGeometry(r,24,16)
+    bones.push(geo.translate(mid.x,mid.y,mid.z))
+  }
+  const pieces=Array.from(groups,([key,{at,bones}])=>({key,at,geometry:mergeGeometries(bones)}))
+  poseMeshes.set(pose,pieces)
+  return pieces
+}
+export function miniature(shape,color='#ffffff'){
+  const g=new T.Group()
+  const limbs=g.userData.limbs=[]
+  for(const {key,at,geometry} of poseMesh(shapes[shape]||standing)){
+    const pivot=part(g,geometry.clone(),color,at.x,at.y,at.z)
+    if(key!=='body')limbs.push({pivot,arm:key.startsWith('arm'),side:key.endsWith('0')?-1:1})
+  }
   return g
 }
 function blob(){
   const m=new T.Mesh(new T.CircleGeometry(.33,24),new T.MeshBasicMaterial({color:'#231223',transparent:true,opacity:.22,depthWrite:false}))
   m.rotation.x=-half
   return m
+}
+
+// Keep the miniature's contact shadow on its actual supporting surface,
+// including the underside of a shelf. Its origin is the centre of its feet.
+function contactShadow(shadow,pos,p){
+  if(!p.pin&&!p.onGround){shadow.visible=false;return}
+  const {w,h}=shapes[p.shape]||standing
+  const face=p.pin||'y+',axis=face[0],sign=face[1]==='+'?1:-1
+  shadow.position.copy(pos)
+  shadow.position.y+=h/2
+  shadow.position[axis]-=sign*((axis==='y'?h:w)/2-.001)
+  if(axis==='y')shadow.rotation.set(-sign*half,0,0)
+  else shadow.rotation.set(0,axis==='x'?sign*half:sign<0?pi:0,0)
+  shadow.scale.set(w*1.25,axis==='y'?w:Math.min(h,w*1.7),1)
 }
 
 function createScene(renderer,map){
@@ -223,7 +249,7 @@ function createScene(renderer,map){
   return scene
 }
 
-const vtemp=V()
+
 export class View {
   constructor(canvas){
     this.canvas=canvas
@@ -231,7 +257,7 @@ export class View {
     this.renderer.shadowMap.enabled=true
     this.renderer.shadowMap.autoUpdate=false
     this.renderer.shadowMap.type=T.PCFSoftShadowMap
-    this.camera=new T.PerspectiveCamera(65,1,.036,60)
+    this.camera=new T.PerspectiveCamera(65,1,.004,60)
     this.camera.rotation.order='YXZ'
     this.hands=new T.Scene()
     this.firstGun=gun()
@@ -255,6 +281,8 @@ export class View {
     this.handsCam.updateProjectionMatrix()
   }
   clear(){
+    this.preview()
+    this.zoom(false)
     if(this.scene) free(this.scene)
     this.scene=null
     this.actors.clear()
@@ -266,8 +294,7 @@ export class View {
   setup(map) {
     this.clear()
     this.scene=createScene(this.renderer,map)
-    this.boxes=[...world(map).solids,...world(map).objects.filter(o=>o.shell)].map(o=>
-      new T.Box3().setFromCenterAndSize(V(o.x,o.y,o.z),V(o.w+.13,o.h+.13,o.d+.13)))
+    this.boxes=detailBoxes(map)
     this.resize()
   }
   thumbnail(map,position,target,fov){
@@ -281,6 +308,31 @@ export class View {
     this.renderer.setSize(640,400,false)
     this.renderer.render(this.scene,this.camera)
     return this.canvas.toDataURL('image/jpeg',.93)
+  }
+  zoom(on){
+    this.camera.zoom=on?3:1
+    this.camera.updateProjectionMatrix()
+  }
+  selectRay(x,y){
+    const caster=new T.Raycaster()
+    caster.setFromCamera(new T.Vector2(2*x-1,1-2*y),this.camera)
+    const {origin,direction}=caster.ray
+    return {eye:{...origin},dir:{...direction}}
+  }
+  preview(at,me){
+    if(this.ghost)free(this.ghost)
+    this.ghost=null
+    if(!at)return
+    const ghost=this.ghost=miniature(me.shape,me.color)
+    ghost.position.set(at.x,at.y,at.z)
+    ghost.rotation.y=me.yaw
+    const mark=new T.Mesh(new T.RingGeometry(.104,.112,48),
+      new T.MeshBasicMaterial({color:0x36ffe7,side:T.DoubleSide,depthTest:false,transparent:true,opacity:.94}))
+    mark.position.y=size(me).h/2
+    mark.renderOrder=5
+    ghost.add(mark)
+    this.mark=mark
+    this.scene.add(ghost)
   }
   sample(x,y){
     const picker=new T.Raycaster()
@@ -299,10 +351,16 @@ export class View {
       actor={shadow,phase:0,pos:V(p.x,p.y,p.z)}
       this.actors.set(p.id,actor)
     }
-    if(p.shape!==actor.shape){
+    const hunter=p.role==='hunter'
+    if(p.shape!==actor.shape||actor.hunter!==hunter){
       if(actor.model) free(actor.model)
       actor.shape=p.shape
-      actor.model=p.shape<0?avatar(p.role==='hunter'):disguise(p)
+      actor.hunter=hunter
+      actor.color=p.color
+      actor.model=hunter?hunterAvatar():miniature(p.shape,p.color)
+      actor.shadow.scale.setScalar(1)
+      actor.shadow.rotation.set(-half,0,0)
+      actor.pos.set(p.x,p.y,p.z)
       this.scene.add(actor.model)
     }
     const {pos,model,shadow}=actor
@@ -310,20 +368,28 @@ export class View {
     const gap=dest.distanceTo(pos)
     // Smooth network steps and larger corrections without slowing local turns.
     const rate=cloud&&(yaw===undefined||gap>.32)?12:28
-    pos.lerp(dest,gap>(cloud?2.4:1.4)?1:1-Math.exp(-delta*rate))
+    pos.lerp(dest,p.pin||gap>(cloud?2.4:1.4)?1:1-Math.exp(-delta*rate))
+    // A straight interpolation between valid positions can cut through a
+    // corner or the top of a step. Keep even the intermediate frame clear.
+    if(!hunter&&gap&&!p.pin&&this.boxes&&!fits(this.boxes,pos.x,pos.y,pos.z,size(p)))pos.copy(dest)
     model.visible=shadow.visible=!hidden&&p.hp>0
     model.position.copy(pos)
-    shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
+    if(hunter)shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
+    else if(shadow.visible)contactShadow(shadow,pos,p)
+    model.rotation.y=yaw??p.yaw
+    if(!hunter&&actor.color!==p.color){
+      for(const mesh of model.children)mesh.material.color.set(p.color)
+      actor.color=p.color
+    }
     if(p.shape<0){
-      model.rotation.y=yaw??p.yaw
-      if(p.moving) actor.phase+=delta*11
-      const stride=!p.onGround?.39:p.moving?Math.sin(actor.phase)*.58:0
+      if(p.moving)actor.phase+=delta*(hunter?11:18)
+      const stride=!p.onGround?.65:p.moving?Math.sin(actor.phase):0
       for(const {pivot,arm,side} of model.userData.limbs) {
-        if(arm&&p.role==='hunter')continue
-        pivot.rotation.x=stride*(arm?-side:side)
+        if(arm&&hunter)continue
+        pivot.rotation.x=stride*(arm?-side:side)*(hunter?.58:arm?.32:.33)
       }
-      model.position.y+=p.moving?.045*Math.abs(Math.sin(actor.phase)):.008*(1+Math.sin(time*2.3))
-    }else model.userData.prop.material.color.set(p.color)
+      if(hunter)model.position.y+=p.moving?.045*Math.abs(Math.sin(actor.phase)):.008*(1+Math.sin(time*2.3))
+    }
     return pos
   }
   trace(shot,firstPerson){
@@ -344,13 +410,13 @@ export class View {
     this.scene.add(g)
     this.effects.push({g,sparks,m,age:0})
   }
-  draw(state,focusId,yaw,pitch,dt,t) {
+  draw(state,focusId,yaw,pitch,dt,t,flight) {
     const me=state.players.find(p=>p.id===focusId)
     if(!me||!this.scene)return
     const first=me.role==='hunter',blind=first&&state.phase==='hide'
     const cloud=window.DUO_PUBLIC&&state.code!=='000000'
     const camera=this.camera
-    const standing=shapes[me.shape]?.h||1.68
+    const height=size(me).h
     for(const p of state.players){
       const mine=p.id===me.id
       const pos=this.updateActor(p,dt,t,blind||(p.role==="hunter"&&state.phase==="hide")||(mine&&first),mine&&p.id===state.id?yaw:undefined,cloud)
@@ -362,39 +428,44 @@ export class View {
         this.actors.delete(id)
       }
     }
-    if(first){
+    if(flight){
+      camera.position.copy(flight.eye)
+      camera.rotation.set(flight.pitch,flight.yaw,0,'YXZ')
+      if(this.ghost){
+        this.mark.lookAt(camera.position)
+        this.mark.scale.setScalar(Math.max(1,.42*camera.position.distanceTo(this.ghost.position)))
+      }
+    }else if(first){
       camera.position.copy(this.focus);camera.position.y+=1.48
       camera.rotation.set(pitch,yaw,0,'YXZ')
     } else {
       // Lift the camera toward an overhead view when a wall crowds the player.
       // Every candidate is clipped against the same solids used for movement.
-      const center=this.focus.clone();center.y+=standing*.68
-      const tilt=clamp(pitch,-1.24,.73)
-      const dir=V(),ray=new T.Ray(center,dir)
+      const center=this.focus.clone();center.y+=height*.57
+      const tilt=clamp(pitch,-1.4,1.4)
+      const dir=V(),boxes=nearby(this.boxes,center.x,center.z)
       const clip=angle=>{
         dir.set(Math.sin(yaw)*Math.cos(angle),-Math.sin(angle),Math.cos(yaw)*Math.cos(angle))
-        let available=me.shape<0?3.48:2.64
-        for(const b of this.boxes) if(ray.intersectBox(b,vtemp)) available=Math.min(available,vtemp.distanceTo(center))
-        return available
+        return Math.min(.49,sceneRay(boxes,center,dir))
       }
       const straight=clip(tilt)
       let aim=tilt
-      if(straight<1.55){
+      if(straight<.23){
         let best=straight
-        for(let i=1;i<=6;i++){
-          const a=T.MathUtils.lerp(tilt,-1.535,i/6)
-          const score=clip(a)-i*.09
+        for(const limit of [-1.53,1.53])for(let i=1;i<=5;i++){
+          const a=T.MathUtils.lerp(tilt,limit,i/5)
+          const score=clip(a)-i*.018
           if(score>best){best=score;aim=a}
-          if(best>2.1)break
+          if(best>.39)break
         }
       }
-      if(this.targetId!==me.id){this.targetId=me.id;this.cameraLift=0}
-      this.cameraLift=T.MathUtils.lerp(this.cameraLift,aim-tilt,1-Math.exp(-dt*11))
-      const angle=Math.max(-1.535,tilt+this.cameraLift)
+      if(this.targetId!==me.id){this.targetId=me.id;this.cameraLift=aim-tilt}
+      this.cameraLift=T.MathUtils.lerp(this.cameraLift,aim-tilt,1-Math.exp(-dt*15))
+      const angle=clamp(tilt+this.cameraLift,-1.54,1.54)
       const dist=clip(angle)
-      camera.position.copy(center).addScaledVector(dir,Math.max(.01,dist-.025))
-      camera.rotation.set(angle+.085,yaw,0,'YXZ')
-      if(dist<.57) this.actors.get(me.id).model.visible=false
+      camera.position.copy(center).addScaledVector(dir,Math.max(.001,dist-.009))
+      camera.rotation.set(angle+.055,yaw,0,'YXZ')
+      if(dist<.07)this.actors.get(me.id).model.visible=false
     }
     for(const s of state.shots){
       if(s.seq>this.lastShot) {

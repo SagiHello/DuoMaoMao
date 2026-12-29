@@ -1,3 +1,4 @@
+import {aim} from './aim.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Game,HIDE_MS,SHOT_MS} from '../public/engine.mjs'
@@ -121,7 +122,7 @@ test('spectator label, switch control and camera follow live teammates only',asy
   const state=t=>game.snapshot(victim.id,t)
   match.start(state(0))
   match.receive(state(0))
-  const fire=at=>game.command(hunter.id,{type:'shoot',yaw:0,pitch:0},at)
+  const fire=at=>game.command(hunter.id,aim(hunter,victim),at)
   fire(HIDE_MS)
   match.receive(state(HIDE_MS))
   assert.equal(victim.hp,1)
@@ -133,7 +134,7 @@ test('spectator label, switch control and camera follow live teammates only',asy
   check(peers[0].id,true)
   press('KeyE')
   check(peers[1].id,true)
-  assert.equal(game.command(victim.id,{type:'chat',text:'加油'},at+1),'')
+  assert.equal(game.command(victim.id,{type:'chat',channel:'dead',round:game.round,text:'加油'},at+1),'')
   match.receive(state(at+1))
   check(peers[1].id,true)
   game.leave(peers[1].id)

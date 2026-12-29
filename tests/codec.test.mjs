@@ -1,3 +1,4 @@
+import {aim} from './aim.mjs'
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Game, HIDE_MS, HUNT_MS, SHOT_MS, packGame, unpackGame, predictPlayer} from '../public/engine.mjs';
@@ -84,7 +85,7 @@ test('restored volleys respect cover, cooldown, hit count, victory and rematch',
   game=restore(game,0);
   const hunter=game.humans.find(p=>p.role==='hunter').id;
   const hider=game.humans.find(p=>p.role==='hider').id;
-  const fire=elapsed=>game.command(hunter,{type:'shoot',yaw:0,pitch:0},HIDE_MS+elapsed);
+  const fire=elapsed=>game.command(hunter,aim(game.players.get(hunter),game.players.get(hider)),HIDE_MS+elapsed);
   fire(-1);
   game=restore(game,HIDE_MS-1);
   assert.equal(game.sequence,0);
