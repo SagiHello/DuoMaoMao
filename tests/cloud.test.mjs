@@ -98,6 +98,11 @@ test('cloud client: acknowledge delivered messages and keep pending chat through
  assert.equal(packet.chatAfter,42)
  assert.equal(packet.chatVersion,2)
  assert.deepEqual(packet.commands,[{type:'chat',text:'好'}])
+ for(const channel of ['team','dead']){
+   room.send({type:'chat',channel,text:'受限'})
+   room.sync()
+   assert.deepEqual(packet.commands,[{type:'chat',channel,channelText:'受限'}])
+ }
  room.close()
 })
 
@@ -114,14 +119,20 @@ test('cloud: team messages stay private after retries, polling and checkpoint co
  const {state}=await sync(host,1,200,[{type:'start'}])
  const byRole=role=>group.filter(u=>state.players.some(p=>p.id===u.state.id&&p.role===role))
  const [a,b,c]=byRole('hider'),[enemy]=byRole('hunter')
- const cmd={type:'chat',channel:'team',text:'仅火柴人',round:state.round,role:'hunter',audience:[enemy.state.id]}
+ const cmd={type:'chat',channel:'team',channelText:'仅火柴人',round:state.round,role:'hunter',audience:[enemy.state.id]}
  const posted=await sync(a,2,400,[cmd])
+ const saved=JSON.parse(sql.prepare('SELECT snapshot FROM rooms WHERE code=?').get(code).snapshot)
+ assert.equal(saved.game.chat,undefined,'legacy room broadcasts cannot expose private history')
+ assert.equal(saved.messages[0].text,'仅火柴人')
+ await sync(a,3,450,[cmd])
+ const event=JSON.parse(sql.prepare('SELECT inbox FROM rooms WHERE code=?').get(code).inbox)
+ assert.equal(event.commands[0].text,undefined,'legacy replay cannot rebroadcast private text')
  assert.deepEqual(posted.state.chat,[{id:1,channel:'team',from:a.state.id,name:state.players.find(p=>p.id===a.state.id).name,text:'仅火柴人'}])
  assert.deepEqual((await sync(a,2,1300,[cmd])).state.chat,posted.state.chat)
  assert.equal((await sync(c,2,1400,[],1)).state.chat,undefined,'an old UI cannot represent team scope')
  assert.deepEqual((await sync(b,2,1500)).state.chat,posted.state.chat)
  assert.ok(!JSON.stringify(await sync(enemy,2,1700,[],2,-1)).includes('仅火柴人'))
- assert.match((await sync(a,3,1800,[{...cmd,round:0}])).warning,/回合/)
+ assert.match((await sync(a,4,1800,[{...cmd,round:0}])).warning,/回合/)
  assert.match((await sync(b,3,1900,[{...cmd,channel:'dead',hp:0}])).warning,/频道/)
  assert.equal((await sync(b,4,2000,[],2,1)).state.chat,undefined)
  // An already-eliminated member sends a legacy packet without a channel.
@@ -132,7 +143,7 @@ test('cloud: team messages stay private after retries, polling and checkpoint co
  sql.prepare('UPDATE rooms SET snapshot=? WHERE code=?').run(JSON.stringify(snapshot),code)
  const dropped=await sync(b,5,2400,[{...cmd,channel:'all',hp:2}])
  assert.match(dropped.warning,/淘汰/)
- const legacy=await sync(a,4,2600,[{type:'chat',text:'淘汰后发言'}],1)
+ const legacy=await sync(a,5,2600,[{type:'chat',text:'淘汰后发言'}],1)
  assert.deepEqual(legacy.state.chat.map(m=>m.text),['淘汰后发言'])
  const watch=await sync(b,6,2800)
  assert.deepEqual(watch.state.chat.map(m=>m.channel),['dead'])

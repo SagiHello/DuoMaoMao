@@ -78,7 +78,13 @@ export class CloudRoom {
       input={...this.lastInput,jump:false,forward:0,right:0}
     }
     this.lastInput=input
-    const commands=this.commands.splice(0,input?9:10)
+    const commands=this.commands.splice(0,input?9:10).map(cmd=>{
+      // A legacy public-only server ignores the channel. Give it no plain
+      // text to broadcast if a request reaches it during a rollout.
+      if(cmd.type!=='chat'||!cmd.channel||cmd.channel==='all')return cmd
+      const {text,...metadata}=cmd
+      return {...metadata,channelText:text}
+    })
     if(input)commands.unshift(input)
     this.exchange({type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,chatVersion:CHAT_VERSION,commands},now)
   }

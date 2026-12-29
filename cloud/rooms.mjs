@@ -9,7 +9,12 @@ const uuid=()=>crypto.randomUUID()
 const unique=()=>uuid().replaceAll('-','')
 const missing='房间不存在或已关闭，请核对邀请链接'
 const expired='你已离开房间，请重新加入'
-const serialize=r=>JSON.stringify({game:packGame(r.game),members:r.members,at:r.at})
+// 1.1 workers copied game.chat directly to every room member. During a
+// rolling deployment they must never find scoped history in that field.
+function serialize(room){
+  const {chat,...game}=packGame(room.game)
+  return JSON.stringify({game,messages:chat,members:room.members,at:room.at})
+}
 const active=g=>g.phase==='hunt'||g.phase==='hide'
 
 function advance(room,event) {
@@ -52,7 +57,8 @@ function advance(room,event) {
     member.seq=event.seq
     member.warning=''
     for(const cmd of event.commands){
-      const warning=game.command(id,cmd,at)
+      const command=cmd.type==='chat'&&cmd.channelText!==undefined?{...cmd,text:cmd.channelText}:cmd
+      const warning=game.command(id,command,at)
       if(warning)member.warning=warning
     }
   }
@@ -99,12 +105,14 @@ function packet(data,now){
         break
       }
       case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
-      case 'chat':
-        // Only the requested channel and round cross the wire. Never take
-        // the sender's role, health, identity or recipient list on trust.
-        event.commands.push({type:'chat',text:typeof cmd.text==='string'?cmd.text:'',
+      case 'chat': {
+        // Keep the event log unreadable to legacy public-only chat handlers
+        // too. Scope and recipients are always recomputed by this worker.
+        const text=cmd.channelText??cmd.text
+        event.commands.push({type:'chat',channelText:typeof text==='string'?text:'',
           channel:cmd.channel,round:cmd.round})
         break
+      }
       case 'setup':event.commands.push({type:'setup',map:cmd.map,bots:cmd.bots});break
       case 'start':case 'lobby':case 'skip':event.commands.push({type:cmd.type});break
       default:return null
@@ -143,6 +151,7 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   if(!row)return {error:event.type==='join'?missing:expired}
   const before=JSON.parse(row.snapshot)
   const room={...before,game:unpackGame(before.game)}
+  if(before.messages)room.game.chat=before.messages
   let result
   for(const line of row.inbox.trimEnd().split('\n')){
     const e=JSON.parse(line)
