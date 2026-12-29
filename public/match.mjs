@@ -1,4 +1,6 @@
 import {icon as I} from './icons.mjs'
+import {Studio} from './studio.mjs'
+import {readPaint} from './paint.mjs'
 import {Flight} from './flight.mjs'
 import {View} from './render.mjs'
 import {shapes} from './world.mjs'
@@ -21,15 +23,15 @@ const formPaths=[
  [12,5,'M12 9v9H2m10 0h10M4 7l8 4 8-4'],
  [12,18,'M5 21v-5l7-3 7 3v5M12 13V9L6 3m6 6 6-6']
 ]
+const torsos=['M12 9v4','M15 10l2 6','M12 10v5','M12 9l2 5','M10 13l5 1','M10 15l5 2','M10 10l5-2','M12 10v6','M12 13V9']
 function formIcon(i){
  const [x,y,path]=formPaths[i+1]
- return '<svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><circle cx="'+x+'" cy="'+y+'" r="2.9" fill="currentColor"/><path d="'+path+'" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></svg>'
+ return '<svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><circle cx="'+x+'" cy="'+y+'" r="3.1" fill="currentColor"/><path d="'+torsos[i+1]+'" fill="none" stroke="currentColor" stroke-width="5.7" stroke-linecap="round"/><path d="'+path+'" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg>'
 }
-const colors=['#edb671','#ffffff','#dbdfe4','#81929c','#364654','#181b28','#fd6651','#ffbf38','#85ce61','#31b5ac','#3b81db','#ab7fc5']
+
 function toolBar(){
  const slots=[{name:'火柴人'},...shapes].map(({name},i)=>'<button class="slot" aria-label="'+name+' ('+i+')" title="'+name+' ('+i+')" data-action="shape" data-value="'+(i-1)+'">'+formIcon(i-1)+'<b>'+i+'</b></button>').join('')
- const palette=colors.map(c=>'<button data-action="color" data-value="'+c+'" style="background:'+c+'" title="'+c+'"></button>').join('')
- $('toolbar').innerHTML='<div class="row bar">'+slots+'<button title="选择颜色 (C)" data-action="palette" class="slot" id="colorBtn">'+I('Palette')+'<b>C</b></button></div><div id="picker" hidden><div class="row"><h3>伪装颜色</h3><button data-action="palette" title="收起">'+I('X')+'</button></div><div class="colors">'+palette+'</div><div class="row pickerTools"><label class="row"><input type="color" id="custom" aria-label="自定义颜色">自定义</label><button class="row" data-action="pipette">'+I('Pipette')+'场景取色</button></div></div>'
+ $('toolbar').innerHTML='<div class="row bar">'+slots+'<button title="伪装画室 · 取色和绘画 (C)" aria-label="伪装画室 (C)" aria-haspopup="dialog" data-action="palette" class="slot" id="colorBtn">'+I('Palette')+'<b>C</b></button></div>'
 }
 
 // A cloud response describes the player just as the server accepted a batch
@@ -103,18 +105,20 @@ export class Match {
    if(document.pointerLockElement)document.exitPointerLock()
  }
  cancelTool(){
-   const was=this.picking||this.flight||this.scoped||!$('picker').hidden
+   const was=this.studio?.active||this.picking||this.flight||this.scoped||this.drag?.place
+   if(this.studio?.active)this.studio.close()
+   if(this.drag?.place)this.drag=null
    if(this.flight){
      this.flight=null
      this.view.preview()
      $('placing').hidden=true
-     $('hud').classList.remove('placing')
+     $('hud').classList.remove('placing','direct')
+     canvas.classList.remove('dropping','blocked')
      this.resetInput()
      this.hints()
    }
    if(this.scoped)this.scope(false)
    this.picking=false
-   $('picker').hidden=true
    canvas.classList.remove('sample')
    if(was)$('notice').hidden=true
    return was
@@ -126,8 +130,9 @@ export class Match {
  }
  get hunter(){return this.me?.role==='hunter'}
  get blind(){return this.hunter&&this.state?.phase==='hide'}
- get controls(){return this.active&&!this.paused&&!this.blind}
+ get controls(){return this.active&&!this.paused&&!this.blind&&!this.studio?.active}
  get playing(){return this.controls&&this.me?.hp>0}
+ get canPlace(){return this.playing&&this.me.role==='hider'&&this.state?.phase==='hide'&&performance.now()<this.deadline}
  get alone(){return this.state?.code==='000000'}
  get spectator(){return this.watching?.id??null}
  get teammates(){
@@ -179,15 +184,26 @@ export class Match {
    this.state=room
    this.me=room.players.find(p=>p.id===room.id)
    const me=this.me
-   if(this.flight&&room.phase!=='hide')this.cancelTool()
+   if((this.flight||this.drag?.place)&&(room.phase!=='hide'||!livingHider(me)))this.cancelTool()
+   if(this.flight?.selection&&old&&(old.shape!==me.shape||old.color!==me.color||old.paint!==me.paint)){
+     this.flight.choose(this.flight.selection,me,this.drag?.place&&this.drag.moved)
+   }
    const alive=room.players.filter(livingHider)
    if(!me.hp||this.spectator)this.spectate(this.teammates)
    if(window.DUO_PUBLIC&&!this.alone)this.reconcile(room,me)
    this.deadline=performance.now()+room.remaining
+   if(this.placedAt){
+     const {x,y,z,pin,until}=this.placedAt
+     if(prior!==room.phase||performance.now()>until)this.placedAt=null
+     else if(me.pin===pin&&Math.hypot(me.x-x,me.y-y,me.z-z)<.001){
+       this.placedAt=null
+       if(this.playing&&!this.flight)this.toast('已摆放 · 移动可离开',1200)
+     }
+   }
    if(prior!==room.phase&&room.phase!=='end'){
      this.sound('start')
      if(this.hunter)this.pitch=-.065
-     if(!this.blind)this.toast(room.phase==='hide'?'点「摆放」选择藏身处，或直接移动':this.hunter?'搜寻开始，找到所有火柴人！':'猎手出动了，小心！',2600)
+     if(!this.blind)this.toast(room.phase==='hide'?'拖动自己，松手藏好 · 点「摆放」可飞到高处':this.hunter?'霰弹枪能同时击中圈内多个目标，按住可连发':'猎手出动了，小心！',2600)
    }
    if(old&&prior&&old.hp>me.hp){
      this.sound('damage')
@@ -199,12 +215,14 @@ export class Match {
      if(s.seq<=this.lastShot)continue
      this.lastShot=s.seq
      if(s.id!==me.id)this.sound('shoot')
-     else if(s.hit){
+     else if(s.hits?.length||s.hit){
        this.sound('hit')
-       const alive=room.players.find(p=>p.id===s.hit)?.hp
-       $('hit').textContent=alive?'命中 1 枪':'已淘汰'
-       $('hit').animate([{opacity:1,transform:'translate(-50%,0)'},{opacity:0,transform:'translate(-50%,-20px)'}],690)
-       $('cross').animate([{color:'#ff3333',scale:1.6},{color:'#fff',scale:1}],300)
+       const hits=s.hits?.length||1
+       const kills=s.kills??Number(room.players.find(p=>p.id===s.hit)?.hp===0)
+       $('hit').textContent=hits===1?(kills?'已淘汰':'命中 1 枪'):
+         '命中 '+hits+' 人'+(kills?' · 淘汰 '+kills+' 人':'')
+       $('hit').animate([{opacity:1,transform:'translate(-50%,-100%)'},{opacity:1,offset:.58},{opacity:0,transform:'translate(-50%,-145%)'}],490)
+       $('cross').animate([{color:'#ff4348'},{color:'#ffdb3b',offset:.6},{color:'#fff'}],325)
      }
    }
    const key=[room.phase,me.hp,alive.length,this.alone,this.hunter,room.players.length].join('-')
@@ -218,7 +236,7 @@ export class Match {
      $('phaseName').className=room.phase==='hide'?'green':'gold'
      $('alive').innerHTML=I('Users')+'存活 '+alive.length+'/'+room.players.filter(p=>p.role==='hider').length
      $('blind').hidden=!this.blind
-     if(this.blind)$('blind').innerHTML='<div class="waitCard">'+I('Crosshair')+'<h2>你是猎手</h2><p>火柴人正在躲藏，倒计时结束后出发</p><span class="row">'+I('Target')+'同一目标命中两枪即可淘汰</span></div>'
+     if(this.blind)$('blind').innerHTML='<div class="waitCard">'+I('Crosshair')+'<h2>你是猎手</h2><p>火柴人正在躲藏，倒计时结束后出发</p><span class="row">'+I('Target')+'霰弹枪一枪可命中多人，同一目标两枪淘汰</span></div>'
      $('toolbar').hidden=this.hunter||!me.hp
      $('place').hidden=this.hunter||!me.hp||room.phase!=='hide'
      $('scope').hidden=!this.hunter||!me.hp||room.phase!=='hunt'
@@ -228,28 +246,47 @@ export class Match {
      $('hud').classList.toggle('hunter',this.hunter)
      this.hints()
    }
-   if(this.lastSkin!==me.shape+me.color){
+   const look=me.shape+me.color+(me.paint||'')
+   if(this.lastSkin!==look){
      if(this.lastSkin&&!this.hunter)this.sound('change')
-     this.lastSkin=me.shape+me.color
+     this.lastSkin=look
      document.querySelectorAll('[data-action="shape"]').forEach(b=>{
        const selected=+b.dataset.value===me.shape
        b.classList.toggle('selected',selected)
        b.setAttribute('aria-pressed',String(selected))
      })
-     $('colorBtn').style.setProperty('--chosen',me.color)
-     if(document.activeElement!==$('custom'))$('custom').value=me.color
+     const hues=new Set([me.color])
+     readPaint(me.paint,c=>hues.add(c))
+     const stripes=[...hues].slice(0,5).map((c,i,a)=>c+' '+100*i/a.length+'% '+100*(i+1)/a.length+'%')
+     $('colorBtn').style.setProperty('--chosen',hues.size>1?'linear-gradient(135deg,'+stripes.join(',')+')':me.color)
    }
  }
  hints(){
    if(!this.state)return
    const locked=!!document.pointerLockElement
    $('hints').innerHTML=!this.me.hp||this.blind?'':(this.flight?[
-     ['WASD','移动镜头'],['空格 / Shift','升降'],['点击','选点'],['Esc','取消']
+     ['WASD','移动镜头'],['空格 / Shift','升降'],['左键','拖放'],['右键','转向'],['Esc','取消']
    ]:[
      ['WASD','移动'],['空格','跳跃'],[locked?'Esc':'拖动',locked?'释放鼠标':'转向'],
-     ...(locked?[]:[['点击','锁定视角']]),
-     ...(this.hunter?[['左键 / F','射击']]:[['1–8','姿势'],['0','站立'],['C','取色']])
+     ...(locked?[]:this.canPlace?[['拖动自己','摆放'],['点空处','锁定视角']]:[['点击','锁定视角']]),
+     ...(this.hunter?[['左键 / F','霰弹射击']]:[['1–8','姿势'],['0','站立'],['C','取色绘画']])
    ]).map(([key,action])=>'<span><kbd>'+key+'</kbd>'+action+'</span>').join('')
+ }
+ startPlacement(drag=null){
+   if(!this.canPlace)return
+   this.unlock()
+   this.cancelTool()
+   this.resetInput()
+   this.drag=drag
+   this.placedAt=null
+   this.send({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
+   this.flight=new Flight(this.view,this.state,this.me,this.yaw,!!drag)
+   $('notice').hidden=true
+   $('hud').classList.add('placing')
+   $('hud').classList.toggle('direct',!!drag)
+   $('placing').hidden=false
+   canvas.focus({preventScroll:true})
+   this.hints()
  }
  action(name,v){
    if(name==='prev'||name==='next'){
@@ -258,12 +295,12 @@ export class Match {
    }
    if(!this.playing)return
    if(this.flight){
-     if(name==='confirmPlace'&&this.flight.ray){
-       const ray=this.flight.ray
-       const {facing,tilt}=this.flight
+     if(name==='confirmPlace'&&this.flight.ray&&!this.drag&&this.canPlace){
+       const {ray,at,facing,tilt}=this.flight
        this.cancelTool()
        this.yaw=facing
        this.pitch=tilt
+       this.placedAt={...at,until:performance.now()+2000}
        this.send({type:'place',...ray})
      }else if(name==='cancelPlace'||name==='place')this.cancelTool()
      return
@@ -272,35 +309,16 @@ export class Match {
      case 'scope':
        if(this.hunter)this.scope(!this.scoped)
        break
-     case 'place':
-       if(this.hunter||this.state.phase!=='hide')return
+     case 'place':this.startPlacement();break
+     case 'shape': this.cancelTool();this.send({type:'skin',shape:+v});break
+     case 'palette':
+       if(this.hunter)return
        this.unlock()
        this.cancelTool()
        this.resetInput()
        this.send({type:'input',forward:0,right:0,yaw:this.yaw,pitch:this.pitch})
-       this.flight=new Flight(this.view,this.state,this.me,this.yaw)
-       $('notice').hidden=true
-       $('hud').classList.add('placing')
-       $('placing').hidden=false
-       canvas.focus({preventScroll:true})
-       this.hints()
-       break
-     case 'shape': this.cancelTool();this.send({type:'skin',shape:+v});break
-     case 'palette':
-       this.unlock()
-       $('notice').hidden=true
-       this.picking=false;canvas.classList.remove('sample')
-       $('picker').hidden=!$('picker').hidden
-       $('custom').value=this.me.color
-       break
-     case 'color':
-       this.send({type:'skin',color:v})
-       this.cancelTool()
-       break
-     case 'pipette':
-       $('picker').hidden=true;this.picking=true
-       canvas.classList.add('sample')
-       this.toast('点选场景里的颜色，Esc 取消',8000)
+       this.studio??=new Studio(this)
+       this.studio.open(this.me)
        break
      case 'jump':this.jump=true;break
      case 'fire':this.shoot();break
@@ -316,12 +334,72 @@ export class Match {
    if(this.spectator&&(dx||dy))this.freeLookUntil=performance.now()+1200
    const k=(isTouch?.0056:.0032)/(this.scoped?3:1)
    if(this.flight){
+     if(this.flight.direct)return
+     if(dx||dy)this.flight.changed=true
      this.flight.yaw-=dx*k
      this.flight.pitch=clamp(this.flight.pitch-dy*k,-1.565,1.565)
      return
    }
    this.yaw-=dx*k
    this.pitch=clamp(this.pitch-dy*k,this.hunter?-1.565:-1.4,this.hunter?1.565:1.4)
+ }
+ cancelDrag(id){
+   const d=this.drag
+   if(!d||(id!==undefined&&id!==d.id&&id!==d.second?.id))return
+   this.drag=null
+   if(this.flight?.direct)this.cancelTool()
+   else if(d.place){
+     this.flight?.choose(null)
+     canvas.classList.remove('dropping','blocked')
+   }
+ }
+ previewDrag(d,held=true){
+   const ray=this.view.selectRay(d.x/innerWidth,d.y/innerHeight,this.flight)
+   this.flight.choose(ray,this.me,d.moved)
+   canvas.classList.toggle('dropping',held)
+   canvas.classList.toggle('blocked',held&&!this.flight.ray)
+ }
+ movePointer(e){
+   const d=this.drag
+   if(!d)return
+   const p=e.pointerId===d.id?d:e.pointerId===d.second?.id?d.second:null
+   if(!p)return
+   const {clientX:x,clientY:y}=e,up=e.type==='pointerup'
+   if(!this.controls||document.pointerLockElement||!(x>=0&&x<innerWidth&&y>=0&&y<innerHeight)||
+      (d.place&&(!this.canPlace||(up?e.button!==0:e.buttons===0)))){
+     this.cancelDrag()
+     return
+   }
+   const dx=x-p.x,dy=y-p.y
+   p.x=x;p.y=y
+   d.moved||=Math.hypot(d.x-d.startX,d.y-d.startY)>=(d.touch?8:5)
+   if(d.place){
+     if(up&&document.elementFromPoint&&document.elementFromPoint(x,y)!==canvas){this.cancelDrag();return}
+     // A click on yourself is neither a placement nor a request for pointer lock.
+     if(d.moved&&!this.flight)this.startPlacement(d)
+     if(this.flight&&(d.moved||up))this.previewDrag(d,!up)
+   }else{
+     const gain=d.second ? .5 : 1
+     this.rotate(dx*gain,dy*gain,d.touch)
+   }
+   if(!up)return
+   if(d.second){
+     if(p===d)Object.assign(d,d.second)
+     d.second=null
+     return
+   }
+   this.drag=null
+   if(d.place){
+     if(!this.flight)this.toast('拖动自己，松手摆放',1200)
+     else if(d.moved&&this.flight.ray)this.action('confirmPlace')
+     else if(this.flight.direct){
+       this.cancelTool()
+       this.toast('这里放不下，请换个位置',1400)
+     }
+   }else if(!this.flight&&!d.self&&!d.moved&&e.button===0&&this.playing&&e.pointerType==='mouse'){
+     this.shoot()
+     try{canvas.requestPointerLock?.()?.catch(()=>{})}catch{}
+   }
  }
  bind(){
    // Keep keyboard navigation native, but a pointer-operated button must
@@ -349,11 +427,11 @@ export class Match {
      const observer=new ResizeObserver(noticeLayout)
      for(const el of [timer,$('hud'),$('skip')])observer.observe(el)
    }
-   $('custom').addEventListener('change',e=>this.action('color',e.target.value))
-   document.addEventListener('pointerlockchange',()=>{this.hints();this.firing=false})
-   window.addEventListener('resize',()=>{this.view?.resize();noticeLayout()})
-   window.addEventListener('blur',()=>this.resetInput())
-   document.addEventListener('visibilitychange',()=>{if(document.hidden)this.resetInput()})
+   document.addEventListener('pointerlockchange',()=>{this.cancelDrag();this.hints();this.firing=false})
+   window.addEventListener('resize',()=>{this.cancelDrag();this.view?.resize();noticeLayout()})
+   const unfocus=()=>{this.cancelDrag();this.resetInput()}
+   window.addEventListener('blur',unfocus)
+   document.addEventListener('visibilitychange',()=>{if(document.hidden)unfocus()})
    window.addEventListener('keyup',e=>keys.delete(e.code))
    window.addEventListener('keydown',e=>{
      if(!this.controls||e.defaultPrevented||e.isComposing||e.altKey||e.metaKey||e.ctrlKey)return
@@ -377,12 +455,24 @@ export class Match {
      }
    })
    canvas.addEventListener('contextmenu',e=>e.preventDefault())
+   for(const evt of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture']){
+     canvas.addEventListener(evt,e=>{if(this.picking)this.studio.sample(e)})
+   }
    canvas.addEventListener('pointerdown',e=>{
      if(!this.controls)return
-     if(this.picking){
-       const c=this.view.sample(e.clientX/innerWidth,e.clientY/innerHeight)
-       if(c)this.action('color',c)
-       else this.toast('请点选墙面、地板或家具')
+     const {pointerId:id,clientX:x,clientY:y}=e,touch=e.pointerType==='touch'
+     if(this.drag){
+       // A second finger on the scene turns the flight camera. Touches on
+       // the movement pad and lift buttons never enter this handler.
+       const d=this.drag
+       if(touch&&d.touch&&this.flight&&!this.flight.direct&&!d.second){
+         canvas.setPointerCapture(id)
+         if(d.place&&d.moved)this.flight.choose(null)
+         canvas.classList.remove('dropping','blocked')
+         d.second={id,x,y}
+         d.place=false
+         d.moved=true
+       }
        return
      }
      if(!this.flight&&!this.scoped&&this.cancelTool())return
@@ -390,32 +480,18 @@ export class Match {
        if(e.button===0){this.firing=true;this.shoot()}
        return
      }
-     canvas.setPointerCapture(e.pointerId)
-     this.drag={id:e.pointerId,x:e.clientX,y:e.clientY,d:0}
-   })
-   canvas.addEventListener('pointermove',e=>{
-     if(!this.controls||document.pointerLockElement)return
-     const d=this.drag
-     if(!d||d.id!==e.pointerId)return
-     const x=e.clientX-d.x,y=e.clientY-d.y
-     this.rotate(x,y,e.pointerType!=='mouse')
-     d.x=e.clientX;d.y=e.clientY;d.d+=Math.abs(x)+Math.abs(y)
+     canvas.setPointerCapture(id)
+     const self=e.button===0&&this.playing&&!this.hunter&&!this.flight&&this.view.grabs(this.me.id,x,y,touch)
+     const place=e.button===0&&this.canPlace&&(!!this.flight||self)
+     this.drag={id,x,y,startX:x,startY:y,place,self,touch,moved:false}
    })
    document.addEventListener('mousemove',e=>{
      if(document.pointerLockElement&&this.controls)this.rotate(e.movementX,e.movementY)
    })
-   canvas.addEventListener('pointerup',e=>{
-     if(!this.drag||this.drag.id!==e.pointerId)return
-     if(this.flight&&this.drag.d<6&&e.button===0){
-       this.flight.choose(this.view.selectRay(e.clientX/innerWidth,e.clientY/innerHeight),this.me)
-     }else if(!this.flight&&this.drag.d<6&&e.button===0&&this.playing&&e.pointerType==='mouse'){
-       this.shoot()
-       try{canvas.requestPointerLock?.()?.catch(()=>{})}catch{}
-     }
-     this.drag=null
-   })
+   for(const evt of ['pointermove','pointerup'])canvas.addEventListener(evt,e=>this.movePointer(e))
+   for(const evt of ['pointercancel','lostpointercapture','pointerleave'])canvas.addEventListener(evt,e=>this.cancelDrag(e.pointerId))
    for(const evt of ['pointerup','pointercancel'])window.addEventListener(evt,e=>{
-     if(this.drag?.id===e.pointerId)this.drag=null
+     this.cancelDrag(e.pointerId)
      this.firing=false
    })
    for(const [id,sign] of [['rise',1],['descend',-1]]){
@@ -443,6 +519,7 @@ export class Match {
    if(this.local)advance(this.local,performance.now())
    const seconds=Math.max(0,Math.ceil((this.deadline-performance.now())/1000))
    const timer=two(Math.floor(seconds/60))+':'+two(seconds%60)
+   if(this.studio?.active)this.studio.clock(timer,this.state.phase)
    if($('time').textContent!==timer){
      $('time').textContent=timer
      $('time').classList.toggle('urgent',seconds<11)
@@ -451,8 +528,11 @@ export class Match {
      const axis=(a,b)=>Number(keys.has(a))-Number(keys.has(b))
      this.rotate(axis('ArrowRight','ArrowLeft')*670*dt,axis('ArrowDown','ArrowUp')*480*dt)
      if(this.flight){
-       this.flight.move(axis('KeyD','KeyA')+this.stick.x,axis('KeyW','KeyS')+this.stick.z,
-         axis('Space','ShiftLeft')-Number(keys.has('ShiftRight'))+this.lift,dt)
+       if(!this.flight.direct){
+         this.flight.move(axis('KeyD','KeyA')+this.stick.x,axis('KeyW','KeyS')+this.stick.z,
+           axis('Space','ShiftLeft')-Number(keys.has('ShiftRight'))+this.lift,dt)
+         if(this.flight.changed&&this.drag?.place&&this.drag.moved)this.previewDrag(this.drag)
+       }
        this.view.draw(this.state,this.me.id,this.yaw,this.pitch,dt,t/1000,this.flight)
        return
      }

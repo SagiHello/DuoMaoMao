@@ -46,15 +46,41 @@ fullUI()
 // Short original synthesised game effects. No background track.
 function sound(name='click'){
  if(!enabled||!audio)return
+ if(name==='shoot'){
+   // Cache one short burst. A falling bass transient sits under the crack,
+   // followed by two softer clicks as the sliding handguard cycles.
+   if(!sound.blast){
+     const hz=audio.sampleRate
+     const buffer=audio.createBuffer(1,Math.ceil(hz*.39),hz)
+     const data=buffer.getChannelData(0)
+     let bass=0,low=0
+     for(let i=0;i<data.length;i++){
+       const t=i/hz,noise=Math.random()*2-1
+       low+=(noise-low)*(1-Math.exp(-6800/hz))
+       bass+=2*Math.PI*(54+173*Math.exp(-t*44))/hz
+       const crack=.19*noise*Math.exp(-t*69)+.29*low*Math.exp(-t*18)
+       const thud=.2*Math.sin(bass)*Math.exp(-t*19)
+       const rack=(t>.137?.065*Math.exp(-80*(t-.137)):0)+(t>.296?.09*Math.exp(-104*(t-.296)):0)
+       data[i]=crack+thud+rack*(.52*noise+low)
+     }
+     sound.blast=buffer
+   }
+   const source=audio.createBufferSource()
+   source.buffer=sound.blast
+   source.playbackRate.value=.97+Math.random()*.06
+   source.connect(audio.destination)
+   source.start()
+   return
+ }
  const preset={
-   click:[610,380,.07,.045],shoot:[430,42,.17,.14],hit:[1230,540,.15,.09],
+   click:[610,380,.07,.045],hit:[1230,540,.15,.09],
    start:[320,950,.26,.09],damage:[216,70,.28,.14],change:[490,840,.12,.05],
    win:[350,1300,.52,.1],lose:[300,98,.65,.095],jump:[188,438,.16,.04]
  }[name]
  if(!preset)return
  const [f,to,d,v]=preset
  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime
- o.type=name==='shoot'?'sawtooth':'triangle'
+ o.type='triangle'
  o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d)
  g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.0001,t+d)
  o.connect(g).connect(audio.destination);o.start();o.stop(t+d+.025)
@@ -170,10 +196,11 @@ function rules(){
  const line=(icon,title,desc)=>'<div class="line"><div class="badge">'+I(icon)+'</div><div><h3>'+title+'</h3><p>'+desc+'</p></div></div>'
  show('rules','玩法说明',
  line('Users','组队开局','2–5 人有 1 名猎手，6–8 人有 2 名猎手，其余都是火柴人。房主可添加电脑玩家补位。')+
- line('Box','火柴人有 120 秒躲藏','小人只有茶杯大。选好姿势和颜色，点「摆放」把自己藏到架子上、墙面或天花板。空间要容得下整个身体，移动或跳跃就会脱离。')+
- line('Crosshair','猎手有 180 秒搜寻','倒计时结束后猎手才能行动。同一名火柴人累计中 2 枪就会被淘汰。全员被找到则猎手获胜，时间耗尽时只要有人存活，火柴人就赢。')+
+ line('Box','火柴人有 120 秒躲藏','直接拖动茶杯大小的白色小人，松手放下。也可点「摆放」飞到高处，拖放到墙面或天花板。身体要完全放得下，移动或跳跃会脱离。')+
+ line('Palette','给自己画伪装','点调色盘或按 C，选「场景取色」连续点选多种颜色，返回画室后在身上画。拖空白处旋转，点「应用涂装」保存，换姿势也会保留。')+
+ line('Crosshair','猎手有 180 秒搜寻','倒计时结束后才能出发。霰弹枪可同时击中圈内多个目标，障碍物可挡住弹丸。每人每次最多中 1 枪，中 2 枪淘汰。全部淘汰则猎手胜，否则时间到火柴人胜。')+
  line('Chat','联机聊天与观战','按 T 或点聊天，选择全体或同阵营。淘汰后只能与其他淘汰玩家聊天，按 Q / E 或点左右按钮切换队友视角。')+
- '<div class="note">电脑用 WASD 移动，空格跳跃。拖动画面转向，点击锁定鼠标，Esc 释放。左键或 F 射击，Z 放大。1–8 换姿势，0 站立，C 选色，R 摆放。<br>触屏用左侧摇杆移动，右侧滑动转向，点按按钮操作。</div>'+btn('close','知道了'),'rules')
+ '<div class="note">电脑用 WASD 移动，空格跳跃。拖动画面转向，点击锁定鼠标，Esc 释放。左键或 F 射击，Z 放大。1–8 换姿势，0 站立，C 画室，R 自由摆放。<br>触屏用左侧摇杆移动，右侧滑动转向，点按按钮操作。</div>'+btn('close','知道了'),'rules')
 }
 function pause(){
  if(!room||!['hide','hunt'].includes(room.phase))return
@@ -390,6 +417,7 @@ document.addEventListener('click',e=>{
  else match.action(action,value)
 })
 document.addEventListener('keydown',e=>{
+ if(match.studio?.active){match.studio.keydown(e);return}
  if(!modal||modal==='end'){
    const chatting=!chat.panel.hidden
    chat.keydown(e)

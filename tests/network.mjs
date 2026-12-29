@@ -112,7 +112,11 @@ test('real 2- and 8-player rooms, hiding phase protection, capacity and host mig
   await firstMessages[indexOf('hider')];
   send(hunter,{type:'chat',text:'开始吧',channel:'all',round:states[0].round});
   send(hunter,{type:'shoot'});
-  const state=await request(hider,{type:'skin',color:'#facade',shape:5},s=>s.players?.some(p=>p.color==='#facade'));
+  const paint='18c6ad2BAIgRz.ffcd232CH1';
+  const team=room.find((other,i)=>other!==hider&&states[i].players.find(p=>p.id===states[i].id).role==='hider');
+  const painted=receive(team,s=>s.players?.some(p=>p.paint===paint));
+  const state=await request(hider,{type:'skin',color:'#facade',shape:5,paint},s=>s.players?.some(p=>p.color==='#facade'));
+  assert.equal((await painted).players.find(p=>p.id===state.id).paint,paint);
   for(const frame of await privateFrames){
     const me=frame.players.find(p=>p.id===frame.id);
     if(me.role==='hunter')assert.deepEqual(frame.chat.map(m=>[m.text,m.channel]),[['开始吧','all']]);
@@ -120,7 +124,7 @@ test('real 2- and 8-player rooms, hiding phase protection, capacity and host mig
   }
   assert.equal(state.shots.length,0);
   const blind=await receive(hunter,msg=>msg.phase==='hide');
-  assert.ok(blind.players.filter(p=>p.role==='hider').every(p=>p.shape===-1&&p.x===0&&p.z===0));
+  assert.ok(blind.players.filter(p=>p.role==='hider').every(p=>p.shape===-1&&p.x===0&&p.z===0&&!p.paint));
   const transferred=receive(room[1],s=>s.players?.length===7);
   room[0].close();
   const after=await transferred;

@@ -1,25 +1,26 @@
-// Joint coordinates are authored in millimetres, facing -Z. Convert once to
-// metres and put the lowest contact on y=0. The same rounded bones define the
-// rendered body, the placement preview and the server's ray hits.
+// Millimetres in a common joint frame. A toy has a round head, a soft capsule
+// torso of the same width and four equally thick bending limbs. The geometry
+// also defines ray hits, surface clearance and the paint atlas (stable order).
+const bodyRadius=19,limbRadius=9
 function pose(name,head,shoulder,hip,left,right,turn=0,sideways=false){
   const opposite=([x,y,z])=>[-x,y,z]
   const parts=[]
   const bone=(a,b,r,limb)=>parts.push({a,b,r,limb})
   const pair=([,y,z],x)=>[[-x,y,z],[x,y,z]]
-  const shoulders=pair(shoulder,10),hips=pair(hip,6)
-  bone(head,head,18)
-  bone(head,shoulder,4.5)
-  bone(shoulder,hip,6)
-  bone(...shoulders,5)
-  bone(...hips,5)
+  const shoulders=pair(shoulder,21),hips=pair(hip,10.5)
+  const spine=t=>shoulder.map((q,i)=>q+(hip[i]-q)*t)
+  bone(head,head,bodyRadius)
+  bone(head,shoulder,limbRadius)
+  // Stop the round caps just below the head and around the hip sockets.
+  bone(spine(10/44),spine(35/44),bodyRadius)
+  bone(...shoulders,limbRadius)
+  bone(...hips,limbRadius)
   for(const [i,[elbow,hand,knee,foot]] of [left,right??left.map(opposite)].entries()){
-    bone(shoulders[i],elbow,4.5,'arm'+i)
-    bone(elbow,hand,4.5,'arm'+i)
-    bone(hips[i],knee,5,'leg'+i)
-    bone(knee,foot,5,'leg'+i)
+    bone(shoulders[i],elbow,limbRadius,'arm'+i)
+    bone(elbow,hand,limbRadius,'arm'+i)
+    bone(hips[i],knee,limbRadius,'leg'+i)
+    bone(knee,foot,limbRadius,'leg'+i)
   }
-  // Turn profile poses slightly across the player's line of sight so that
-  // a rear camera can still see bent elbows and knees.
   const c=Math.cos(turn),s=Math.sin(turn)
   function orient([x,y,z]){
     if(sideways)[x,y]=[-y,x]
@@ -40,33 +41,32 @@ function pose(name,head,shoulder,hip,left,right,turn=0,sideways=false){
     h=Math.max(h,point[1]+r/1000)
   }
   for(const p of parts)p.r/=1000
-  // For free rotation about Y, one enclosing horizontal radius suffices.
   const w=2*radius
-  return {name,w,h,d:w,parts}
+  return {name,w,h,d:w,parts,side:orient([1,0,0]),front:orient([0,0,-1])}
 }
 
-export const standing=pose('站立',[0,142,0],[0,119,0],[0,74,0],
-  [[-17,94,0],[-22,69,0],[-9,39,0],[-12,5,0]])
-// Room for the swinging arms and legs. No additional vertical clearance.
-standing.w=standing.d=.066
+export const standing=pose('站立',[0,141,0],[0,111,0],[0,67,0],
+  [[-26,86,0],[-28,61,0],[-11.5,38,0],[-13,9,0]])
+// Include the reach of the walking and jumping animation at every heading.
+standing.w=standing.d=.084
 
 export const shapes=[
-  pose('抱膝',[0,65,-4],[0,47,9],[0,6,14],
-    [[-17,39,-14],[-10,20,-29],[-9,32,-9],[-9,5,-32]],null,1.1),
-  pose('盘坐',[0,80,10],[0,57,11],[0,13,11],
-    [[-20,34,6],[-32,15,-9],[-32,6,-13],[3,5,-19]],
-    [[20,34,6],[32,15,-9],[32,6,-13],[-3,15,-14]]),
-  pose('单膝跪',[0,105,-4],[0,83,2],[0,40,12],
-    [[-17,61,-12],[-12,48,-32],[-9,40,-22],[-9,5,-22]],
-    [[17,60,12],[16,39,25],[9,5,13],[9,5,48]],1.08),
-  pose('俯卧',[0,18,-46],[0,9,-25],[0,10,19],
-    [[-30,5,-40],[-18,4.5,-61],[-9,5,53],[-13,5,88]],null,-1.25),
-  pose('侧蜷',[0,66,-7],[0,50,9],[0,8,8],
-    [[-13.5,28,-4],[-12,41,-25],[-13,34,-15],[-9,7,-36]],null,-.32,true),
-  pose('拱桥',[0,29,-59],[0,46,-43],[0,55,0],
-    [[-21,25,-52],[-20,4.5,-67],[-12,34,27],[-12,5,47]],null,1.3),
-  pose('劈叉',[0,72,2],[0,49,3],[0,6,0],
-    [[-35,58,0],[-54,73,0],[-41,5,0],[-76,5,0]]),
-  pose('倒立',[0,29,7],[0,52,7],[0,96,4],
-    [[-26,30,2],[-21,4.5,0],[-24,124,4],[-45,153,9]])
+  pose('抱膝',[0,70,-7],[0,49,14],[0,9,31],
+    [[-26,37,-8],[-9,20,-12],[-13,23,6],[-12,9,-19]],null,1.1),
+  pose('盘坐',[0,86,7],[0,56,10],[0,12,10],
+    [[-28,32,6],[-26,12,-9],[-34,9,-7],[-6,9,-17]],
+    [[28,32,6],[26,12,-9],[34,9,-7],[6,18,-17]]),
+  pose('单膝跪',[0,109,-7],[0,80,0],[0,38,12],
+    [[-27,61,-16],[-17,42,-29],[-12,38,-17],[-12,9,-17]],
+    [[26,57,8],[23,35,20],[12,9,13],[12,9,42]],1.08),
+  pose('俯卧',[0,19,-51],[0,18,-21],[0,18,23],
+    [[-39,10,-37],[-33,9,-61],[-13,10,51],[-18,9,80]],null,-1.25),
+  pose('侧蜷',[0,72,-9],[0,51,12],[0,8,5],
+    [[-23,30,-1],[-18,44,-21],[-14,25,-19],[-12,3,-38]],null,-.32,true),
+  pose('拱桥',[0,21,-62],[0,41,-40],[0,60,0],
+    [[-28,25,-58],[-23,9,-77],[-14,36,16],[-13,9,27]],null,1.3),
+  pose('劈叉',[0,84,0],[0,54,0],[0,10,0],
+    [[-45,60,0],[-65,75,0],[-39.5,9,0],[-68.5,9,0]]),
+  pose('倒立',[0,23,8],[0,53,6],[0,97,4],
+    [[-33,31,1],[-21,9,0],[-23,123,4],[-40,146,6]])
 ]

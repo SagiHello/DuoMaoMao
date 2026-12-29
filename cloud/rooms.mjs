@@ -1,5 +1,5 @@
 // A room is an ordered, transient simulation. Ordinary polls append and
-// read their exact log prefix in one UPDATE. Chat can also compare and swap
+// read their exact log prefix in one UPDATE. Chat and paint compare and swap
 // a validated prefix. Workers never have to share process memory.
 import { CHAT_HISTORY, Game, packGame, unpackGame, withEventSeed } from '../public/engine.mjs'
 
@@ -48,6 +48,7 @@ function restore(before){
   return {game,members:before.members,at:before.at}
 }
 const active=g=>g.phase==='hunt'||g.phase==='hide'
+const paints=cmd=>cmd.type==='skin'&&cmd.paint!==undefined
 
 function advance(room,event,preparePublic=false) {
   const {members,game}=room
@@ -90,8 +91,13 @@ function advance(room,event,preparePublic=false) {
     member.warning=''
     for(const cmd of event.commands){
       const command=cmd.type==='chat'&&cmd.channelText!==undefined?{...cmd,text:cmd.channelText}:cmd
+      const painter=paints(cmd)?game.players.get(id):null
+      const previous=painter?.paint
       const warning=game.command(id,command,at)
       if(warning)member.warning=warning
+      // Keep the revision through clears and rematches. A peer can miss the
+      // empty state between two drawings. Retries never advance it twice.
+      else if(painter&&painter.paint!==previous)member.paintRev=(member.paintRev??0)+1
       else if(preparePublic&&cmd.type==='chat'&&game.chat.at(-1).channel==='all'&&game.humans.every(p=>p.hp!==0)){
         // Only a validated public message may be replayed as plain text.
         // In particular, a channel-less packet from a dead player is private.
@@ -127,6 +133,7 @@ function packet(data,now){
   event.token=data.token
   if(event.type==='leave')return event
   if(event.type!=='sync'||!Number.isSafeInteger(data.seq)||data.seq<=0||
+      (data.round!==undefined&&!Number.isSafeInteger(data.round))||
       !Array.isArray(data.commands)||data.commands.length>10)return null
   event.seq=data.seq
   event.commands=[]
@@ -142,7 +149,7 @@ function packet(data,now){
         event.commands.push({type:'place',eye:vector(cmd.eye),dir:vector(cmd.dir)})
         break
       }
-      case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color});break
+      case 'skin':event.commands.push({type:'skin',shape:cmd.shape,color:cmd.color,paint:cmd.paint,round:data.round});break
       case 'chat': {
         // Default to a protected payload until the simulation authorizes it.
         const text=cmd.channelText??cmd.text
@@ -184,7 +191,7 @@ function replay(row){
 // Public-only workers ignore channels, deaths and round numbers. Validate
 // against the exact log prefix before giving those workers a readable event.
 // If another request wins the race, fall back to the protected append below.
-async function appendChat(db,code,event,now){
+async function appendValidated(db,code,event,now){
   for(let attempt=0;attempt<3;attempt++){
     const row=await db.prepare(`SELECT revision,snapshot,inbox FROM rooms
       WHERE code=? AND touched>? AND length(inbox)<131072
@@ -194,9 +201,10 @@ async function appendChat(db,code,event,now){
     const previous=room.game.chatId
     const candidate=structuredClone(event)
     const result=withEventSeed(event.seed,()=>advance(room,candidate,true))
-    // Old workers cannot replay scoped text. Commit an accepted private
-    // message directly to the checkpoint, atomically consuming the prefix.
-    if(room.game.chatId>previous&&!candidate.commands.some(c=>c.type==='chat'&&c.text!==undefined)){
+    // Older workers cannot replay scoped text or validate drawings. Even
+    // rejected paint must be consumed, or they could apply its base color.
+    const privateChat=room.game.chatId>previous&&!candidate.commands.some(c=>c.type==='chat'&&c.text!==undefined)
+    if(privateChat||candidate.commands.some(paints)){
       const saved=await db.prepare(`UPDATE rooms SET revision=?,snapshot=?,inbox='',touched=max(touched,?)
         WHERE code=? AND revision=? AND inbox=? RETURNING code`)
         .bind(uuid(),serialize(room),now,code,row.revision,row.inbox).first()
@@ -225,9 +233,9 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   const event=packet(data,now)
   if(!event)return {error:'无效的操作，请刷新页面'}
   const text=JSON.stringify(event)+'\n'
-  const chat=event.commands?.some(c=>c.type==='chat')
-  let applied=chat&&await appendChat(db,code,event,now)
-  const contention=chat&&!applied
+  const validate=event.commands?.some(c=>c.type==='chat'||paints(c))
+  let applied=validate&&await appendValidated(db,code,event,now)
+  const contention=validate&&!applied
   if(!applied){
     const row=await db.prepare(`UPDATE rooms SET inbox=inbox||?, touched=max(touched,?)
       WHERE code=? AND touched>? AND length(inbox)<131072
@@ -245,6 +253,18 @@ export async function roomRequest(db,ctx,data,now=Date.now()){
   // Older clients do not request chat, so avoid resending history on every poll.
   const chatAfter=event.type==='join'?undefined:Number.isSafeInteger(data.chatAfter)?data.chatAfter:Infinity
   const state=room.game.snapshot(result.id,room.at,chatAfter,data.chatVersion??1)
+  // Deduplicate only the viewer's filtered snapshot. A blind hunter must
+  // receive neither drawings nor revisions. Legacy clients get full states.
+  const ack=data.paintAck
+  if(ack&&typeof ack==='object'&&!Array.isArray(ack)){
+    for(const {id,paintRev} of Object.values(room.members)){
+      if(!paintRev)continue
+      const p=state.players.find(p=>p.id===id)
+      if(!p?.paint)continue
+      p.paintRev=paintRev
+      if(ack[id]===paintRev)delete p.paint
+    }
+  }
   if(active(room.game)){
     // Do not reveal heartbeat timestamps, session tokens or hidden game data.
     // A short outage can still recover before the actual disconnect deadline.
@@ -287,9 +307,9 @@ export async function endpoint(request,env,ctx){
   if(Number(request.headers.get('content-length'))>4096)return reply({error:'数据过长'},413)
   let data
   try{
-    const body=await request.text()
-    if(body.length>4096)return reply({error:'数据过长'},413)
-    data=JSON.parse(body)
+    const body=await request.arrayBuffer()
+    if(body.byteLength>4096)return reply({error:'数据过长'},413)
+    data=JSON.parse(new TextDecoder().decode(body))
   }catch{return reply({error:'消息格式不正确'},400)}
   if(plainLeave&&data?.type!=='leave')return reply({error:'消息格式不正确'},415)
   try{

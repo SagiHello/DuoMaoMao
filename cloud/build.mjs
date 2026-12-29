@@ -13,7 +13,12 @@ await copyFile(manifest,'dist/'+manifest)
 const game=await build({entryPoints:['public/main.mjs'],bundle:true,minify:true,format:'iife',target:'es2020',legalComments:'eof',write:false,banner:{js:'window.DUO_PUBLIC=true;'}})
 const js=game.outputFiles[0].text
 const version=createHash('sha256').update(js).digest('hex').slice(0,12)
+const coverPath=await access('cloud/web/cover.webp').then(()=>'cloud/web/cover.webp',()=>'public/assets/cover.png')
+const art=createHash('sha256').update(await readFile(coverPath)).update(await get('assets/avatar.svg')).digest('hex').slice(0,12)
 const html=(await get('index.html')).replace('src="play.js"','src="play.js?v='+version+'"')
+  .replaceAll('assets/avatar.svg','assets/avatar.svg?v='+art)
+  .replace('assets/cover.png','assets/cover.png?v='+art)
+  .replace('</head>','<style>html #backdrop{background-image:url(assets/cover.png?v='+art+')}</style></head>')
 const types={svg:'image/svg+xml',png:'image/png',webp:'image/webp',jpg:'image/jpeg'}
 const routes={
   '/':['text/html; charset=utf-8',html],

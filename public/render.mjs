@@ -1,23 +1,27 @@
 import * as T from 'three'
 import {detailBoxes} from './surfaces.mjs'
 import {sceneRay,nearby,size,fits} from './space.mjs'
+import {SPREAD,pellets} from './shotgun.mjs'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {shapes, standing, world} from './world.mjs'
+import {applyPaint,mapPartUV} from './paint-surface.mjs'
 
 const pi=Math.PI, half=pi/2
 const V=(...a)=>new T.Vector3(...a)
 const ink='#111932',red='#fe3544',snow='#f6f8ff',blue='#11bdfa'
 const clamp=T.MathUtils.clamp
 
-function free(group){
+export function free(group){
+  const maps=new Set()
   group.traverse(o=>{
     o.geometry?.dispose()
-    if(o.material?.map) o.material.map.dispose()
+    if(o.material?.map)maps.add(o.material.map)
     o.material?.dispose()
     o.shadow?.dispose()
     o.dispose?.()
   })
+  for(const map of maps)map.dispose()
   group.removeFromParent()
 }
 
@@ -115,65 +119,131 @@ function box(g,x,y,z,w,h,d,c,r=0){
 function ball(g,x,y,z,r,c){
   return part(g,new T.SphereGeometry(r,24,15),c,x,y,z)
 }
+// Bake each rigid part into a single coloured mesh. Arms, handguard,
+// muzzle flash and walking legs can still move independently.
+function rigidMesh(group,lit=true){
+  const pieces=group.children.map(m=>{
+    m.updateMatrix()
+    const geo=m.geometry.index?m.geometry.toNonIndexed():m.geometry
+    geo.applyMatrix4(m.matrix)
+    const rgb=new Float32Array(geo.attributes.position.count*3)
+    for(let i=0;i<rgb.length;i+=3)m.material.color.toArray(rgb,i)
+    geo.setAttribute('color',new T.BufferAttribute(rgb,3))
+    m.geometry.dispose()
+    m.material.dispose()
+    return geo
+  })
+  const material=lit?new T.MeshLambertMaterial({vertexColors:true}):new T.MeshBasicMaterial({vertexColors:true})
+  return new T.Mesh(mergeGeometries(pieces),material)
+}
 function gun(){
-  const g=new T.Group()
-  box(g,0,-.06,.055,.074,.17,.09,ink,.015).rotation.x=.28
-  box(g,0,0,0,.132,.145,.3,snow,.03)
-  box(g,0,.003,.12,.146,.15,.083,red,.019)
-  box(g,0,.082,.024,.06,.025,.148,ink,.005)
-  box(g,0,.1,.042,.02,.02,.03,blue,.004)
-  box(g,0,.005,.164,.089,.048,.011,ink,.006)
-  box(g,0,.005,.172,.063,.022,.012,blue,.005)
-  for(const [z,r,h,c] of [[-.177,.058,.11,ink],[-.191,.062,.048,blue],[-.269,.084,.11,red],[-.315,.086,.021,snow],[-.334,.063,.02,ink],[-.35,.045,.017,blue]]){
-    part(g,new T.CylinderGeometry(r,r,h,24),c,0,0,z).rotation.x=half
+  const frame=new T.Group(),grip=new T.Group(),flare=new T.Group()
+  const steel='#344b72',gold='#ffb51c',orange='#ff681f'
+  // Red enamel breech, split rear sight and a pair of blue-black tubes.
+  box(frame,0,-.09,.065,.067,.17,.092,ink,.016).rotation.x=.31
+  box(frame,0,-.015,.17,.116,.116,.18,red,.026)
+  box(frame,0,-.026,.25,.124,.143,.04,ink,.012)
+  box(frame,0,-.006,.007,.173,.147,.26,snow,.03)
+  box(frame,0,-.004,.052,.183,.154,.112,red,.023)
+  box(frame,0,.04,-.005,.058,.067,.236,ink,.012)
+  box(frame,0,.074,.001,.009,.006,.17,gold)
+  box(frame,0,.042,-.283,.026,.023,.346,steel,.006)
+  ball(frame,0,.064,-.431,.012,orange)
+  for(const side of [-1,1]){
+    box(frame,.031*side,.078,.08,.024,.031,.042,steel,.006)
+    box(frame,.031*side,.08,.102,.011,.014,.004,blue)
+    box(frame,.088*side,-.009,-.062,.014,.077,.102,ink,.005)
+    for(let j=0;j<3;j++){
+      box(frame,.096*side,-.009,-.091+j*.03,.011,.044,.014,gold,.003).rotation.x=-.34
+    }
+    const x=side*.052
+    for(const [z,r,h,color] of [
+      [-.312,.043,.395,steel],[-.15,.05,.045,ink],[-.177,.046,.015,red],
+      [-.216,.045,.058,snow],[-.424,.049,.029,ink],[-.467,.051,.062,red],
+      [-.493,.052,.022,gold],[-.515,.049,.022,orange],[-.527,.036,.004,'#06091d']
+    ])part(frame,new T.CylinderGeometry(r,r,h,24),color,x,.008,z).rotation.x=half
+    const spark=part(flare,new T.IcosahedronGeometry(.065,0),'#ffb022',x,0,-.06)
+    spark.scale.set(1.12,.93,1.69)
+    const core=part(flare,new T.IcosahedronGeometry(.052,0),'#fff7a2',x,0,-.127)
+    core.scale.set(.93,1.12,2.32)
   }
-  for(const s of [-1,1]){
-    box(g,.067*s,0,0,.01,.07,.151,ink,.005)
-    for(let i=-1;i<=1;i++) box(g,.075*s,0,.043*i,.012,.044,.021,blue,.004).rotation.x=-.3
-  }
-  ball(g,0,-.134,.09,.078,ink)
-  const flash=part(g,new T.IcosahedronGeometry(.105,0),'#ffec62',0,0,-.43,true)
+  box(grip,0,-.055,-.292,.17,.075,.175,orange,.024)
+  for(let i=-2;i<=2;i++)box(grip,0,-.061,-.292+.029*i,.178,.077,.014,red,.006)
+  ball(grip,-.048,-.102,-.294,.074,snow).scale.set(1.18,.9,1.14)
+  ball(grip,-.105,-.071,-.255,.037,snow).scale.set(.85,1.15,1)
+  ball(frame,.024,-.134,.084,.075,snow)
+  const g=rigidMesh(frame),pump=rigidMesh(grip),flash=rigidMesh(flare,false)
+  flash.position.set(0,.008,-.529)
   flash.visible=false
-  g.userData.flash=flash
+  g.add(pump,flash)
+  g.userData={flash,pump,age:1}
   return g
+}
+function cycleGun(g,dt){
+  const {age,flash,pump}=g.userData
+  const recoil=Math.exp(-age*18)
+  flash.visible=age<.062
+  flash.scale.set(1,1,1.2-.6*(1-recoil))
+  pump.position.z=.059*Math.sin(pi*clamp((age-.102)/.213,0,1))
+  g.userData.age=Math.min(1,age+dt)
+  return recoil
 }
 function hunterAvatar(){
   const g=new T.Group()
   const limbs=[]
-  part(g,new T.CapsuleGeometry(.094,.39,6,14),ink,0,.83,0)
-  box(g,0,.887,0,.344,.418,.26,red,.064)
-  box(g,0,.94,-.132,.108,.337,.021,ink)
-  box(g,0,.765,0,.345,.064,.273,ink,.022)
-  ball(g,0,1.355,0,.322,'#10162a')
+  const rig=new T.Group(),weapon=gun()
+  rig.position.y=1.015
+  weapon.position.set(.042,.007,-.38)
+  rig.add(weapon)
+  g.add(rig)
+  g.userData.rig=rig
+  g.userData.weapon=weapon
+  const body=new T.Group(),navy='#0b1d43',crimson='#b61932'
+  part(body,new T.CapsuleGeometry(.146,.228,6,20),snow,0,.84,0)
+  box(body,0,.856,.021,.359,.413,.264,crimson,.057)
+  box(body,0,.868,-.13,.064,.346,.024,navy,.008)
+  box(body,0,.87,-.145,.034,.333,.011,snow)
+  box(body,0,.844,-.155,.022,.053,.012,'#fdb327',.006)
+  ball(body,0,1.343,0,.319,snow).scale.set(1,.964,1)
   for(const side of [-1,1]) {
-    const eye=ball(g,.117*side,1.358,-.287,.088,snow)
-    eye.scale.set(.89,1.41,.46);eye.rotation.z=side*.4
-    ball(g,.117*side,1.36,-.322,.035,ink).scale.set(.85,1.37,.45)
-    for(const arm of [false,true]){
-      const pivot=new T.Group()
-      pivot.position.set(side*(arm?.149:.1),arm?1.015:.671,0)
-      g.add(pivot)
-      const len=arm?.465:.506
-      part(pivot,new T.CapsuleGeometry(.057,len,5,12),ink,0,-len*.5,0)
-      if(arm){
-        ball(pivot,0,-len,0,.086,ink)
-        pivot.rotation.x=1.11;pivot.rotation.z=-side*.22
-        if(side===1) {
-          const blaster=gun()
-          blaster.scale.setScalar(1.55);blaster.position.set(.04,.897,-.49)
-          g.add(blaster)
-        }
-      } else {
-        pivot.rotation.z=side*.06
-        box(pivot,0,-.554,-.057,.183,.17,.318,red,.077)
-        box(pivot,0,-.637,-.055,.189,.066,.326,snow,.028)
-      }
-      limbs.push({pivot,arm,side})
+    for(let i=0;i<3;i++){
+      box(body,.104*side,.733+i*.134,-.022,.162,.145,.277,red,.044)
     }
+    const eye=ball(body,.104*side,1.303,-.299,.044,navy)
+    eye.scale.set(.91,1.36,.47)
+    eye.rotation.y=-side*.336
+    const brow=box(body,.119*side,1.36,-.292,.173,.019,.028,navy,.008)
+    brow.rotation.set(0,-side*.39,side*.34,'YXZ')
+    const shoulder=V(.149*side,0,0)
+    const elbow=V(.211*side,-.213,side>0?-.091:-.32)
+    const hand=side>0?V(.066,-.127,-.296):V(-.006,-.095,-.674)
+    for(const [a,b] of [[shoulder,elbow],[elbow,hand]]){
+      const mid=a.clone().lerp(b,.5)
+      const bone=part(rig,new T.CapsuleGeometry(.072,a.distanceTo(b),5,12),snow,...mid.toArray())
+      bone.quaternion.setFromUnitVectors(V(0,1,0),b.clone().sub(a).normalize())
+    }
+    const pivot=new T.Group()
+    pivot.position.set(side*.093,.676,0)
+    g.add(pivot)
+    part(pivot,new T.CapsuleGeometry(.081,.475,5,12),snow,0,-.239,0)
+    pivot.rotation.z=side*.06
+    ball(pivot,0,-.57,-.052,.106,snow).scale.set(1.035,1,1.48)
+    limbs.push({pivot,arm:false,side})
   }
-  part(g,new T.SphereGeometry(.345,28,14,0,pi*2,0,1.19),red,0,1.346,0)
-  ball(g,0,1.485,.223,.319,red).scale.set(.86,.091,1)
-  ball(g,0,1.686,0,.044,ink)
+  // Backwards cap, front opening and a four-hole snap strap.
+  part(body,new T.SphereGeometry(.342,32,16,0,pi*2,0,1.36),red,0,1.343,0)
+  part(body,new T.TorusGeometry(.331,.011,8,44),crimson,0,1.414,0).rotation.x=half
+  const brim=ball(body,0,1.406,.237,.312,red)
+  brim.scale.set(.886,.083,1.04)
+  brim.rotation.x=.134
+  ball(body,0,1.675,0,.035,crimson).scale.y=.58
+  const opening=part(body,new T.SphereGeometry(.108,24,12,0,pi*2,0,half),navy,0,1.454,-.319)
+  opening.scale.set(1.04,.93,.39)
+  opening.rotation.x=.37
+  box(body,0,1.439,-.318,.228,.065,.052,crimson,.015)
+  box(body,0,1.44,-.341,.21,.047,.016,red,.008)
+  for(const i of [-3,-1,1,3])ball(body,i*.025,1.44,-.349,.01,navy)
+  g.add(rigidMesh(body))
   g.userData.limbs=limbs
   return g
 }
@@ -181,31 +251,50 @@ function hunterAvatar(){
 // Folded figures only need one draw call. Keep shoulders and hips as
 // independent pivots on a standing figure for the walk/jump cycle.
 const poseMeshes=new Map()
+function trimJoint(geo,length){
+  // Adjacent bones share an endpoint and radius. The first bone already
+  // supplies the whole ball of the joint. A second coplanar hemisphere
+  // flickers between its two paint tiles as the elbow or knee bends.
+  const pos=geo.attributes.position,idx=geo.index.array,triangles=[]
+  for(let i=0;i<idx.length;i+=3){
+    if(Math.max(pos.getY(idx[i]),pos.getY(idx[i+1]),pos.getY(idx[i+2]))<=length/2+1e-7)
+      triangles.push(idx[i],idx[i+1],idx[i+2])
+  }
+  geo.setIndex(triangles)
+}
 function poseMesh(pose){
   if(poseMeshes.has(pose))return poseMeshes.get(pose)
   const groups=new Map()
-  for(const {a,b,r,limb} of pose.parts){
+  for(const [index,{a,b,r,limb}] of pose.parts.entries()){
     const key=pose===standing&&limb?limb:'body'
     if(!groups.has(key))groups.set(key,{at:key==='body'?V():V(...a),bones:[]})
     const {at,bones}=groups.get(key)
-    const axis=V(...b).sub(V(...a))
+    const axis=V(...a).sub(V(...b)),length=axis.length()
     const mid=V(...a).lerp(V(...b),.5).sub(at)
-    const geo=axis.lengthSq()
-      ? new T.CapsuleGeometry(r,axis.length(),4,12).applyQuaternion(new T.Quaternion().setFromUnitVectors(V(0,1,0),axis.normalize()))
-      : new T.SphereGeometry(r,24,16)
+    const geo=length?new T.CapsuleGeometry(r,length,6,20):new T.SphereGeometry(r,32,24)
+    if(limb)trimJoint(geo,length)
+    mapPartUV(geo,index,r,length)
+    // Anchor the head to its neck, and each segment to the shoulder
+    // direction. A shortest-arc rotation alone would twist paint on folds.
+    const up=(length?axis:V(...a).sub(V(...pose.parts[1].b))).normalize()
+    const right=V(...pose.side).projectOnPlane(up)
+    if(right.lengthSq()<.001)right.crossVectors(up,V(...pose.front).negate())
+    right.normalize()
+    geo.applyMatrix4(new T.Matrix4().makeBasis(right,up,V().crossVectors(right,up)))
     bones.push(geo.translate(mid.x,mid.y,mid.z))
   }
   const pieces=Array.from(groups,([key,{at,bones}])=>({key,at,geometry:mergeGeometries(bones)}))
   poseMeshes.set(pose,pieces)
   return pieces
 }
-export function miniature(shape,color='#ffffff'){
+export function miniature(shape,color='#ffffff',paint=''){
   const g=new T.Group()
   const limbs=g.userData.limbs=[]
   for(const {key,at,geometry} of poseMesh(shapes[shape]||standing)){
     const pivot=part(g,geometry.clone(),color,at.x,at.y,at.z)
     if(key!=='body')limbs.push({pivot,arm:key.startsWith('arm'),side:key.endsWith('0')?-1:1})
   }
+  if(paint)applyPaint(g,color,paint)
   return g
 }
 function blob(){
@@ -279,6 +368,11 @@ export class View {
     this.camera.fov=this.camera.aspect<1?78:64
     this.camera.updateProjectionMatrix()
     this.handsCam.updateProjectionMatrix()
+    this.projectSpread()
+  }
+  projectSpread(){
+    const diameter=innerHeight*this.camera.projectionMatrix.elements[5]*SPREAD
+    document.getElementById('hud')?.style.setProperty('--spread',diameter+'px')
   }
   clear(){
     this.preview()
@@ -288,7 +382,7 @@ export class View {
     this.actors.clear()
     this.effects=[]
     this.lastShot=0
-    this.recoil=0
+    this.firstGun.userData.age=1
     this.targetId=null
   }
   setup(map) {
@@ -312,27 +406,85 @@ export class View {
   zoom(on){
     this.camera.zoom=on?3:1
     this.camera.updateProjectionMatrix()
+    this.projectSpread()
   }
-  selectRay(x,y){
+  // Only the visible local miniature can start a drag. A few extra samples
+  // make thin limbs and gaps between them easier to grab on a touch screen.
+  grabs(id,x,y,touch){
+    const model=this.actors.get(id)?.model
+    if(!model?.visible)return false
+    const caster=new T.Raycaster(),point=new T.Vector2()
+    const pad=touch?12:5
+    for(const [dx,dy] of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-.7,-.7],[.7,-.7],[-.7,.7],[.7,.7]]){
+      point.set(2*(x+dx*pad)/innerWidth-1,1-2*(y+dy*pad)/innerHeight)
+      caster.setFromCamera(point,this.camera)
+      const hit=caster.intersectObject(model,true)[0]
+      if(hit&&hit.distance<=sceneRay(this.boxes,caster.ray.origin,caster.ray.direction))return true
+    }
+    return false
+  }
+  flightCamera(flight){
+    // Grabbing the figure keeps the exact third-person viewpoint, including
+    // any camera lift used to avoid a nearby wall.
+    if(flight.direct)return
+    this.camera.position.copy(flight.eye)
+    this.camera.rotation.set(flight.pitch,flight.yaw,0,'YXZ')
+    this.camera.updateMatrixWorld()
+  }
+  selectRay(x,y,flight){
+    if(flight)this.flightCamera(flight)
     const caster=new T.Raycaster()
     caster.setFromCamera(new T.Vector2(2*x-1,1-2*y),this.camera)
     const {origin,direction}=caster.ray
     return {eye:{...origin},dir:{...direction}}
   }
-  preview(at,me){
-    if(this.ghost)free(this.ghost)
-    this.ghost=null
-    if(!at)return
-    const ghost=this.ghost=miniature(me.shape,me.color)
-    ghost.position.set(at.x,at.y,at.z)
-    ghost.rotation.y=me.yaw
-    const mark=new T.Mesh(new T.RingGeometry(.104,.112,48),
-      new T.MeshBasicMaterial({color:0x36ffe7,side:T.DoubleSide,depthTest:false,transparent:true,opacity:.94}))
-    mark.position.y=size(me).h/2
-    mark.renderOrder=5
-    ghost.add(mark)
-    this.mark=mark
-    this.scene.add(ghost)
+  preview(at,me,ray){
+    if(!at&&!ray){
+      if(this.ghost)free(this.ghost)
+      if(this.mark)free(this.mark)
+      this.ghost=this.mark=null
+      return
+    }
+    if(!this.mark){
+      const material=new T.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,fog:false})
+      const mark=this.mark=new T.Mesh(new T.RingGeometry(.8,1,48),material)
+      mark.renderOrder=5
+      for(const sign of [-1,1]){
+        const line=new T.Mesh(new T.PlaneGeometry(1.14,.18),material)
+        line.rotation.z=sign*pi/4
+        line.renderOrder=5
+        mark.add(line)
+      }
+      this.scene.add(mark)
+    }
+    const mark=this.mark
+    mark.material.color.setHex(at?0x28ffcd:0xff354e)
+    for(const line of mark.children)line.visible=!at
+    if(!at){
+      if(this.ghost)this.ghost.visible=false
+      const t=sceneRay(this.boxes,ray.eye,ray.dir)
+      mark.position.copy(ray.eye).addScaledVector(ray.dir,Math.max(.02,t))
+      return
+    }
+    const paint=me.paint||''
+    if(!this.ghost||this.ghost.shape!==me.shape){
+      if(this.ghost)free(this.ghost)
+      const ghost=this.ghost=miniature(me.shape,me.color,paint)
+      Object.assign(ghost,{shape:me.shape,color:me.color,paint})
+      this.scene.add(ghost)
+    }else if(this.ghost.color!==me.color||this.ghost.paint!==paint){
+      applyPaint(this.ghost,me.color,paint)
+      Object.assign(this.ghost,{color:me.color,paint})
+    }
+    this.ghost.visible=true
+    this.ghost.position.set(at.x,at.y,at.z)
+    this.ghost.rotation.y=me.yaw
+    // The marker sits under the pointer at the contact point. The model
+    // keeps the full clearance offset, including on walls and ceilings.
+    const s=size(me),axis=at.pin[0]
+    mark.position.copy(this.ghost.position)
+    mark.position.y+=s.h/2
+    mark.position[axis]-=(at.pin[1]==='+'?1:-1)*(axis==='y'?s.h:s.w)/2
   }
   sample(x,y){
     const picker=new T.Raycaster()
@@ -357,7 +509,8 @@ export class View {
       actor.shape=p.shape
       actor.hunter=hunter
       actor.color=p.color
-      actor.model=hunter?hunterAvatar():miniature(p.shape,p.color)
+      actor.paint=p.paint
+      actor.model=hunter?hunterAvatar():miniature(p.shape,p.color,p.paint)
       actor.shadow.scale.setScalar(1)
       actor.shadow.rotation.set(-half,0,0)
       actor.pos.set(p.x,p.y,p.z)
@@ -377,9 +530,16 @@ export class View {
     if(hunter)shadow.position.set(pos.x,p.onGround?pos.y+.034:.034,pos.z)
     else if(shadow.visible)contactShadow(shadow,pos,p)
     model.rotation.y=yaw??p.yaw
-    if(!hunter&&actor.color!==p.color){
-      for(const mesh of model.children)mesh.material.color.set(p.color)
+    if(hunter){
+      const {rig,weapon}=model.userData
+      const kick=cycleGun(weapon,delta)
+      rig.rotation.x=clamp(p.pitch,-1.36,.72)+kick*.105
+      rig.position.z=.042*kick
+    }
+    if(!hunter&&(actor.color!==p.color||actor.paint!==p.paint)){
+      applyPaint(model,p.color,p.paint)
       actor.color=p.color
+      actor.paint=p.paint
     }
     if(p.shape<0){
       if(p.moving)actor.phase+=delta*(hunter?11:18)
@@ -393,22 +553,59 @@ export class View {
     return pos
   }
   trace(shot,firstPerson){
-    const from=V(shot.x,shot.y-.22,shot.z), end=V(shot.tx,shot.ty,shot.tz)
-    if(firstPerson) {
-      this.recoil=1
-      from.set(.17,-.123,-.64).applyQuaternion(this.camera.quaternion).add(this.camera.position)
+    const origin=V(shot.x,shot.y,shot.z)
+    const weapon=firstPerson?this.firstGun:this.actors.get(shot.id)?.model.userData.weapon
+    const muzzles=[-1,1].map(side=>{
+      if(!weapon)return origin.clone()
+      const pos=weapon.localToWorld(V(side*.052,.008,-.529))
+      if(firstPerson){
+        // The overlay uses a fixed camera. Match the projected muzzle even
+        // when the world camera is zoomed or uses a portrait field of view.
+        const scale=this.handsCam.projectionMatrix.elements[5]/this.camera.projectionMatrix.elements[5]
+        pos.x*=scale
+        pos.y*=scale
+        pos.applyQuaternion(this.camera.quaternion).add(this.camera.position)
+      }
+      return pos
+    })
+    const ends=[{end:V(shot.tx,shot.ty,shot.tz),hit:!!shot.hit}]
+    for(let i=0;i<shot.points?.length;i+=3){
+      ends.push({end:V().fromArray(shot.points,i).multiplyScalar(.001),hit:true})
     }
-    const g=new T.Group(),dir=end.clone().sub(from)
-    const m=part(g,new T.CylinderGeometry(.007,.015,dir.length(),6),'#ffec78',0,0,0,true)
-    m.position.copy(from).lerp(end,.5)
-    m.quaternion.setFromUnitVectors(V(0,1,0),dir.normalize())
-    const sparks=[]
-    for(let i=0;i<9;i++){
-      const n=part(g,new T.IcosahedronGeometry(.036,0),shot.hit?'#ff4864':'#ffe55a',...end.toArray(),true)
-      sparks.push({n,v:V().randomDirection().multiplyScalar(1+Math.random()*1.3)})
+    if(shot.ranges){
+      const rays=pellets(shot)
+      for(const [i,range] of shot.ranges.entries()){
+        const end=origin.clone().addScaledVector(rays[i],range*.001)
+        if(!ends.some(e=>e.end.distanceToSquared(end)<.000004))ends.push({end,hit:false})
+      }
     }
+    const g=new T.Group(),dummy=new T.Object3D(),sparks=[]
+    const streaks=new T.InstancedMesh(new T.CylinderGeometry(.45,1,1,5),
+      new T.MeshBasicMaterial({transparent:true,depthWrite:false}),ends.length)
+    const fragments=new T.InstancedMesh(new T.IcosahedronGeometry(1,0),
+      new T.MeshBasicMaterial(),ends.length*6)
+    for(const [i,{end,hit}] of ends.entries()){
+      const from=muzzles[i%2].clone(),distance=origin.distanceTo(end)
+      if(from.distanceTo(origin)>distance*.75)from.sub(origin).setLength(distance*.75).add(origin)
+      const dir=end.clone().sub(from)
+      dummy.position.copy(from).lerp(end,.5)
+      const radius=Math.min(distance*.006,hit?.009:.005)
+      dummy.scale.set(radius,dir.length(),radius)
+      dummy.quaternion.setFromUnitVectors(V(0,1,0),dir.normalize())
+      dummy.updateMatrix()
+      streaks.setMatrixAt(i,dummy.matrix)
+      streaks.setColorAt(i,new T.Color(hit?'#fffad4':i%2?'#ffd249':'#ffef9c'))
+      for(let j=0;j<(hit?6:1);j++){
+        const speed=Math.min(1,distance)*(.55+Math.random()*.88)
+        fragments.setColorAt(sparks.length,new T.Color(hit?'#ff465a':'#ffca34'))
+        sparks.push({pos:end.clone(),v:V().randomDirection().multiplyScalar(speed),r:radius*(hit?2.3:1.9)})
+      }
+    }
+    fragments.count=sparks.length
+    fragments.frustumCulled=false
+    g.add(streaks,fragments)
     this.scene.add(g)
-    this.effects.push({g,sparks,m,age:0})
+    this.effects.push({g,sparks,streaks,fragments,dummy,age:0})
   }
   draw(state,focusId,yaw,pitch,dt,t,flight) {
     const me=state.players.find(p=>p.id===focusId)
@@ -417,9 +614,13 @@ export class View {
     const cloud=window.DUO_PUBLIC&&state.code!=='000000'
     const camera=this.camera
     const height=size(me).h
+    for(const s of state.shots)if(s.seq>this.lastShot){
+      const weapon=first&&s.id===me.id?this.firstGun:this.actors.get(s.id)?.model.userData.weapon
+      if(weapon)weapon.userData.age=0
+    }
     for(const p of state.players){
       const mine=p.id===me.id
-      const pos=this.updateActor(p,dt,t,blind||(p.role==="hunter"&&state.phase==="hide")||(mine&&first),mine&&p.id===state.id?yaw:undefined,cloud)
+      const pos=this.updateActor(p,dt,t,blind||(p.role==="hunter"&&state.phase==="hide")||(mine&&(first||flight?.direct)),mine&&p.id===state.id?yaw:undefined,cloud)
       if(mine)this.focus.copy(pos)
     }
     for(const [id,actor] of this.actors){
@@ -429,11 +630,11 @@ export class View {
       }
     }
     if(flight){
-      camera.position.copy(flight.eye)
-      camera.rotation.set(flight.pitch,flight.yaw,0,'YXZ')
-      if(this.ghost){
-        this.mark.lookAt(camera.position)
-        this.mark.scale.setScalar(Math.max(1,.42*camera.position.distanceTo(this.ghost.position)))
+      this.flightCamera(flight)
+      if(this.mark){
+        this.mark.quaternion.copy(camera.quaternion)
+        const depth=-this.mark.position.clone().applyMatrix4(camera.matrixWorldInverse).z
+        this.mark.scale.setScalar(30*Math.max(0,depth)/(innerHeight*camera.projectionMatrix.elements[5]))
       }
     }else if(first){
       camera.position.copy(this.focus);camera.position.y+=1.48
@@ -467,6 +668,13 @@ export class View {
       camera.rotation.set(angle+.055,yaw,0,'YXZ')
       if(dist<.07)this.actors.get(me.id).model.visible=false
     }
+    if(first&&!blind){
+      const kick=cycleGun(this.firstGun,dt),scope=camera.zoom>1
+      const bounce=me.moving?.008*Math.cos(11*t):.002*Math.sin(t*1.8)
+      const right=Math.min(.244,.164*camera.aspect)
+      this.firstGun.position.set(right+bounce*.68,(scope?-.369:-.233)+kick*.012+Math.abs(bounce),-.432+kick*.058)
+      this.firstGun.rotation.set((scope?.005:.118)+kick*.124,Math.min(scope?.094:.214,right*.93),.025-kick*.029)
+    }
     for(const s of state.shots){
       if(s.seq>this.lastShot) {
         this.trace(s,first&&s.id===me.id)
@@ -474,25 +682,24 @@ export class View {
       }
     }
     this.effects=this.effects.filter(e=>{
-      e.age+=dt
       if(e.age>.245){free(e.g);return false}
-      e.m.visible=e.age<.085
-      for(const {n,v} of e.sparks){
-        n.position.addScaledVector(v,dt)
-        n.scale.setScalar(1-e.age/.25)
+      e.streaks.visible=e.age<.096
+      e.streaks.material.opacity=Math.max(0,1-e.age/.096)
+      for(const [i,{pos,v,r}] of e.sparks.entries()){
+        e.dummy.position.copy(pos)
+        e.dummy.scale.setScalar(r*(1-e.age/.25))
+        e.dummy.updateMatrix()
+        e.fragments.setMatrixAt(i,e.dummy.matrix)
+        pos.addScaledVector(v,dt)
         v.y-=dt*6
       }
+      e.fragments.instanceMatrix.needsUpdate=true
+      e.age+=dt
       return true
     })
     const r=this.renderer
     r.render(this.scene,camera)
     if(first&&!blind){
-      const bounce=me.moving?.009*Math.cos(11*t):.002*Math.sin(t*1.8)
-      const right=Math.min(.224,.157*camera.aspect)
-      this.firstGun.position.set(right+bounce*.68,-.211+this.recoil*.024+Math.abs(bounce),-.385+this.recoil*.061)
-      this.firstGun.rotation.set(.152+this.recoil*.155,.195,.022)
-      this.firstGun.userData.flash.visible=this.recoil>.54
-      this.recoil*=Math.exp(-dt*17)
       r.autoClear=false
       r.clearDepth()
       r.render(this.hands,this.handsCam)

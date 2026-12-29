@@ -1,8 +1,10 @@
 import { world, shapes, standing } from './world.mjs';
 import { detailBoxes } from './surfaces.mjs';
-import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,playerRay,headCenter,changePose,placement } from './space.mjs';
+import { validPaint } from './paint.mjs';
+import { X,Z,Y,EPS,size,hunterSize,nearby,fits,lowFloor,sceneRay,headCenter,changePose,placement } from './space.mjs';
+import { scatter } from './shotgun.mjs';
 
-export const HIDE_MS = 120000, HUNT_MS = 180000, SHOT_MS = 360;
+export const HIDE_MS = 120000, HUNT_MS = 180000, SHOT_MS = 500;
 export const CHAT_LIMIT = 80, CHAT_COOLDOWN = 800, CHAT_HISTORY = 30;
 export const CHAT_VERSION = 2;
 
@@ -119,22 +121,13 @@ function move(p,boxes,dx,dz,dt) {
   p.y=y;
 }
 
-function shotRay(p) {
-  return { x:-Math.sin(p.yaw)*Math.cos(p.pitch), y:Math.sin(p.pitch), z:-Math.cos(p.yaw)*Math.cos(p.pitch) };
-}
-
 function fire(game,p,now) {
-  if (now-p.lastShot<SHOT_MS) return;
+  if (game.phase!=='hunt'||p.role!=='hunter'||!p.hp||now-p.lastShot<SHOT_MS) return;
   p.lastShot=now;
-  const o={x:p.x,y:p.y+EYE,z:p.z},d=shotRay(p);
-  let t=sceneRay(game.boxes,o,d),victim;
-  for (const q of game.players.values()) {
-    if (q.role!=='hider'||!q.hp) continue;
-    const hit=playerRay(q,o,d);
-    if (hit<t-EPS) {t=hit; victim=q;}
-  }
-  game.shots.push({seq:++game.sequence,id:p.id,...o,tx:o.x+d.x*t,ty:o.y+d.y*t,tz:o.z+d.z*t,hit:victim?.id||'',at:now});
-  if (victim) {
+  const shot={seq:++game.sequence,id:p.id,x:p.x,y:p.y+EYE,z:p.z,yaw:p.yaw,pitch:p.pitch,at:now};
+  const victims=scatter(shot,game.boxes,game.players.values());
+  game.shots.push(shot);
+  for (const victim of victims) {
     victim.hp--;
     if (!victim.hp) {victim.moving=false;victim.vy=0;}
     else if (victim.bot) {
@@ -143,8 +136,8 @@ function fire(game,p,now) {
         setGoal(game,victim,true);
       }
     }
-    game.checkWin();
   }
+  if (victims.length) game.checkWin();
 }
 
 // Static level navigation graph. Adjacent half-metre grid points are closer
@@ -498,11 +491,15 @@ export class Game {
     }
     if (type==='skin') {
       if (p.role!=='hider') return '只有火柴人可以变身';
-      const {shape=p.shape,color=p.color}=msg;
+      const {shape=p.shape,color=p.color,paint}=msg;
+      if (paint!==undefined&&msg.round!==undefined&&msg.round!==this.round) return '回合已切换，请重新绘制';
       if (!Number.isInteger(shape)||shape< -1||shape>=shapes.length||!validColor(color)) return '请选择有效的姿势和颜色';
+      if (paint!==undefined&&!validPaint(paint)) return '涂装无效，请重新绘制';
       const point=changePose(this.boxes,p,shapes[shape]||standing);
       if (!point) return '空间不足，移动一点再换姿势';
       Object.assign(p,point,{shape,color});
+      if (paint==='') delete p.paint;
+      else if (paint!==undefined) p.paint=paint;
       return '';
     }
     if (type==='input'||type==='shoot') {

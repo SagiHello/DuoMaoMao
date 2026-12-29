@@ -17,6 +17,15 @@ const options=payload=>({
 })
 const active=state=>state.phase==='hide'||state.phase==='hunt'
 const transition=cmd=>cmd.type==='start'||cmd.type==='lobby'
+const encoder=new TextEncoder()
+const bytes=value=>encoder.encode(JSON.stringify(value)).byteLength
+function wireCommand(cmd){
+  // A legacy public-only server ignores the channel. Give it no plain
+  // text to broadcast if a request reaches it during a rollout.
+  if(cmd.type!=='chat'||!cmd.channel||cmd.channel==='all')return cmd
+  const {text,...metadata}=cmd
+  return {...metadata,channelText:text}
+}
 const cadence=state=>{
   if(!active(state)||document.hidden)return 1500
   if(state.phase==='hide'&&state.players.find(p=>p.id===state.id)?.role==='hunter'){
@@ -83,16 +92,32 @@ export class CloudRoom {
       // Opening the menu or switching tabs stops the frame loop producing input.
       input={...this.lastInput,jump:false,forward:0,right:0}
     }
-    this.lastInput=input
-    const commands=this.commands.splice(0,input?9:10).map(cmd=>{
-      // A legacy public-only server ignores the channel. Give it no plain
-      // text to broadcast if a request reaches it during a rollout.
-      if(cmd.type!=='chat'||!cmd.channel||cmd.channel==='all')return cmd
-      const {text,...metadata}=cmd
-      return {...metadata,channelText:text}
-    })
-    if(input)commands.unshift(input)
-    this.exchange({type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,chatVersion:CHAT_VERSION,commands},now)
+    const paintAck={}
+    for(const p of this.state.players??[])if(p.paint&&p.paintRev)paintAck[p.id]=p.paintRev
+    const commands=[]
+    const packet={type:'sync',...this.session,seq:++this.seq,chatAfter:this.chatAfter,chatVersion:CHAT_VERSION,paintAck,commands}
+    if(this.commands.some(c=>c.type==='skin'&&c.paint!==undefined))packet.round=this.state.round
+    // Measure the actual UTF-8 payload, including private chat field names,
+    // commas and the session envelope. Leave the unsent suffix in order.
+    let budget=4096-bytes(packet)
+    while((input||this.commands.length)&&commands.length<10){
+      const cmd=wireCommand(input||this.commands[0])
+      const cost=bytes(cmd)+(commands.length?1:0)
+      if(cost>budget){
+        if(commands.some(c=>c.type!=='input'))break
+        // Every legal action fits alongside movement. Never let a malformed
+        // oversized action stall all later packets or cause a fatal HTTP 413.
+        if(transition(cmd))this.transitionPending=false
+        this.notify('操作数据过长，请重新尝试')
+      }else{
+        commands.push(cmd)
+        budget-=cost
+      }
+      if(input)input=null
+      else this.commands.shift()
+    }
+    this.lastInput=commands[0]?.type==='input'?commands[0]:null
+    this.exchange(packet,now)
   }
 
   async exchange(packet,sentAt=performance.now(),attempt=0){
@@ -129,6 +154,16 @@ export class CloudRoom {
     if(packet.commands?.some(transition))this.transitionPending=false
     const next=data.state
     if(!sync)this.session={code:next.code,token:data.token}
+    // Only an explicit, matching revision means unchanged. A missing
+    // revision is a clear, a hidden player or an older worker's full state.
+    const prev=this.state
+    if(sync&&prev&&prev.code===next.code&&prev.id===next.id&&prev.round===next.round){
+      for(const p of next.players??[]){
+        if(!p.paintRev||p.paint!==undefined||packet.paintAck?.[p.id]!==p.paintRev)continue
+        const cached=prev.players?.find(q=>q.id===p.id&&q.paintRev===p.paintRev)
+        if(cached?.paint)p.paint=cached.paint
+      }
+    }
     // RoomChat clears the log on an incompatible server. Never acknowledge
     // messages that it cannot display. Refill from our join floor on return.
     if(next.chatVersion!==CHAT_VERSION)this.chatAfter=0
@@ -137,7 +172,9 @@ export class CloudRoom {
       next.localInputAt=sentAt
       next.localInput=packet.commands[0]
     }
-    if(this.state&&active(this.state)&&!active(next)){
+    // A reconnect can skip the result screen entirely. Discard the previous
+    // round's pending movement and actions even if the rematch is active.
+    if(prev&&active(prev)&&(!active(next)||prev.round!==next.round)){
       this.lastInput=this.input=null
       this.commands=this.commands.filter(cmd=>cmd.type==='chat')
     }

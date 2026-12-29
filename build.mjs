@@ -8,10 +8,13 @@ const template=await readFile('public/index.html','utf8')
 const version=async file=>createHash('sha256').update(await readFile('public/'+file)).digest('hex').slice(0,12)
 const script='play.js?v='+await version('play.js')
 const stylesheet='style.css?v='+await version('style.css')
+const cover='../cloud/web/cover.webp?v='+await version('../cloud/web/cover.webp')
+const avatar='assets/avatar.svg?v='+await version('assets/avatar.svg')
 const entry=template.replace('<head>','<head>\n  <base href="./public/">')
+  .replaceAll('assets/avatar.svg',avatar)
   .replace('<link rel="preload" href="assets/cover.png" as="image">',`<link rel="preload" href="${script}" as="script">
-  <link rel="preload" href="../cloud/web/cover.webp" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
-  <style>html:not(.cover-fallback) #backdrop{background-image:url(../cloud/web/cover.webp)}</style>`)
+  <link rel="preload" href="${cover}" as="image" onerror="document.documentElement.classList.add('cover-fallback')">
+  <style>html:not(.cover-fallback) #backdrop{background-image:url(${cover})}</style>`)
   .replace('src="assets/title.png"',`src="../cloud/web/title.webp" onerror="this.onerror=null;this.src='assets/title.png'"`)
   .replace('href="style.css"',`href="${stylesheet}" onerror="this.onerror=null;this.href='${stylesheet}&amp;retry=1'"`)
   .replace('<script src="play.js"></script>',`<script>

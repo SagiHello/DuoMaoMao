@@ -55,26 +55,25 @@ export function sceneRay(boxes,o,d,contact){
     if(distance<t){t=distance;face=k}
   }
   const ix=1/d.x,iy=1/d.y,iz=1/d.z
+  const flatX=Math.abs(d.x)<1e-10,flatY=Math.abs(d.y)<1e-10,flatZ=Math.abs(d.z)<1e-10
   const endX=o.x+d.x*t,endZ=o.z+d.z*t,endY=o.y+d.y*t
   const x0=Math.min(o.x,endX),x1=Math.max(o.x,endX),z0=Math.min(o.z,endZ),z1=Math.max(o.z,endZ)
   const y0=Math.min(o.y,endY),y1=Math.max(o.y,endY)
   for(const b of boxes){
     if(x0>b.x1||x1<b.x0||z0>b.z1||z1<b.z0||y0>b.y1||y1<b.y0)continue
-    let near=0,far=t,axis
-    for(const k of axes){
-      const a=b[k+'0'],z=b[k+'1']
-      if(Math.abs(d[k])<1e-10){
-        if(o[k]<a||o[k]>z){far=-1;break}
-      }else{
-        const inv=k==='x'?ix:k==='y'?iy:iz
-        const x=(a-o[k])*inv,y=(z-o[k])*inv
-        const entry=Math.min(x,y)
-        if(entry>near){near=entry;axis=k}
-        far=Math.min(far,Math.max(x,y))
-        if(near>far)break
-      }
-    }
-    if(near<=far&&near<t){t=near;face=axis}
+    // Direct slab access keeps repeated scatter and visibility rays cheap.
+    // Parallel axes must not multiply a zero offset by an infinite inverse.
+    if((flatX&&(o.x<b.x0||o.x>b.x1))||(flatY&&(o.y<b.y0||o.y>b.y1))||
+       (flatZ&&(o.z<b.z0||o.z>b.z1)))continue
+    const ax=flatX?-Infinity:(b.x0-o.x)*ix,bx=flatX?Infinity:(b.x1-o.x)*ix
+    const ay=flatY?-Infinity:(b.y0-o.y)*iy,by=flatY?Infinity:(b.y1-o.y)*iy
+    const az=flatZ?-Infinity:(b.z0-o.z)*iz,bz=flatZ?Infinity:(b.z1-o.z)*iz
+    const tx=Math.min(ax,bx),ty=Math.min(ay,by),tz=Math.min(az,bz)
+    const near=Math.max(0,tx,ty,tz)
+    if(near>=t||near>Math.min(Math.max(ax,bx),Math.max(ay,by),Math.max(az,bz)))continue
+    t=near
+    // Preserve X/Y/Z tie order at corners and no face for an interior origin.
+    face=near===0?undefined:near===tx?'x':near===ty?'y':'z'
   }
   if(contact&&face)contact.pin=face+(d[face]<0?'+':'-')
   return t
